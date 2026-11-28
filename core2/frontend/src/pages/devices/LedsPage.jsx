@@ -20,7 +20,7 @@ import CommandPanel from '../../components/CommandPanel';
 // back as node.config (retained): modules, i2c, params [[name, v, min, max]],
 // pos [[x, y, placed]] and sensors [[n, x, y, pin, low]] in thousandths.
 // Live state is node.telemetry: mode, online (board bitmask), fps, duty,
-// down (sensor bitmask), ip, wifi_rssi, and `f` (hex brightness per LED) while
+// down (sensor bitmask), ip, wifi_rssi, temp (°C, chip die), and `f` (hex brightness per LED) while
 // the page keeps the stream alive. See leds_net.h.
 
 const GROUPS = [
@@ -1073,6 +1073,11 @@ export default function LedsPage({ node, sendCommand, error }) {
           <span>WiFi: <b>{tel.ip && tel.ip !== '-' ? tel.ip : '-'}</b>{typeof tel.wifi_rssi === 'number' ? ` (${tel.wifi_rssi} dBm)` : ''}</span>
           <span>Boards: <b>{up}/{modules}</b></span>
           <span>Mode: <b>{tel.mode || '-'}</b></span>
+          <span title="chip die temperature (reads hotter than the case)">
+            Chip: <b style={{ color: tel.temp >= 70 ? '#f87171' : tel.temp >= 60 ? '#fbbf24' : undefined }}>
+              {typeof tel.temp === 'number' ? `${tel.temp.toFixed(0)} °C` : '-'}
+            </b>
+          </span>
         </div>
       </header>
 

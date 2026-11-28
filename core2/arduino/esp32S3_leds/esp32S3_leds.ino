@@ -8,14 +8,21 @@
 // meet and the overlap glows brighter. With nothing going on, the field
 // breathes, slowly.
 //
-// First iteration: talks only over USB serial (esp32S3_leds.html uses Web
-// Serial). NOT wired into the installation yet — no WiFi / MQTT /
-// device_base.h. handleCommand() takes a line + a Print, so the same
-// protocol can later ride on MQTT or a WebSocket.
+// Two ways in, one protocol: USB serial (esp32S3_leds.html, Web Serial, for
+// the bench) and MQTT (the device page in the dashboard, type "leds"). Both
+// end up in handleCommand(); see leds_net.h for the WiFi + MQTT side. Not
+// using ../device_base.h: that one is shared by every device and blocks
+// while it connects.
 //
-// Cores: the LED task (render + I2C) runs on core 1; core 0 is left for WiFi
-// when it comes. Board settings: "USB CDC On Boot: Enabled" when using the
-// native USB port. Needs arduino-esp32 core 3.x (rgbLedWrite).
+// Cores (the S3 has two):
+//   core 1  ledTask    sensors, render, I2C to the boards. Nothing else.
+//   core 0  deviceTask serial, WiFi, MQTT, status LED (plus the
+//                      WiFi/lwIP system tasks, which live there anyway).
+// They share state only through `lock` (Locker) and a few volatiles.
+//
+// Board settings: "USB CDC On Boot: Enabled" when using the native USB port.
+// Needs arduino-esp32 core 3.x (rgbLedWrite), PubSubClient,
+// ArduinoJson 7.
 //
 // ── wiring ───────────────────────────────────────────────────────────────
 //   ESP32-S3 GPIO8 -> SDA of every board     GPIO9 -> SCL of every board
@@ -56,7 +63,9 @@
 //   touch <x> <y> [amp]            a ripple anywhere
 //   stream on [fps] | stream off   F <hex brightness per LED>, 1..30 fps;
 //                                  stops by itself after 10 s without any
-//                                  command (the page polls status)
+//                                  command (the page polls status). Sent
+//                                  over MQTT it's a separate stream: `f` in
+//                                  telemetry, 1..15 fps.
 //   ping
 //   save | load | factory | reboot
 // Unprompted lines: BOOT, EV sensor <n> 0|1, EV module <m> online|offline,
@@ -65,17 +74,22 @@
 // Positions, sensors and parameters live in RAM until "save" (NVS flash).
 // Module count and I2C clock are saved as soon as they're set.
 
+#define DEVICE_TYPE "leds"
 #define SCRIPT_NAME "esp32S3_leds"
-#define FW_VERSION "0.1.0"
+#define FW_VERSION "0.2.0"
+
+const char* ZONE = "bichos";
 
 #include <Arduino.h>
 #include <Wire.h>
 #include <Preferences.h>
 #include <math.h>
+#include "../config.h"  // WiFi + MQTT credentials, shared with the other devices
 
 // ── hardware ─────────────────────────────────────────────────────────────
 const int PIN_SDA = 8;
 const int PIN_SCL = 9;
+
 const uint32_t SERIAL_BAUD = 921600;  // ignored on native USB, used by UART bridges
 const uint32_t I2C_DEFAULT_HZ = 400000;
 
@@ -103,6 +117,7 @@ const int LED_CORE = 0;
 #else
 const int LED_CORE = 1;
 #endif
+const int NET_CORE = 0;
 
 // ── PCA9685 ──────────────────────────────────────────────────────────────
 const uint8_t PCA_BASE_ADDR = 0x40;
@@ -249,7 +264,8 @@ uint32_t lastCmdMs = 0, lastStreamMs = 0;
 Preferences prefs;
 SemaphoreHandle_t lock;
 
-// Holds the state lock for one scope: render on one side, edits on the other.
+// Holds the state lock for one scope: render on core 1, edits and the
+// network's snapshots on core 0.
 struct Locker {
   Locker() { xSemaphoreTake(lock, portMAX_DELAY); }
   ~Locker() { xSemaphoreGive(lock); }
@@ -852,6 +868,9 @@ void saveOne(const char* what) {
   prefs.end();
 }
 
+// ── network (core 0) ─────────────────────────────────────────────────────
+#include "leds_net.h"
+
 // ── commands ─────────────────────────────────────────────────────────────
 static bool toInt(const char* s, long& v) {
   if (!s) return false;
@@ -911,10 +930,11 @@ void handleCommand(char* line, Print& out) {
     ok(out, cmd);
 
   } else if (!strcmp(cmd, "status")) {
-    out.printf("STATUS mode=%s modules=%d online=%lx fps=%.1f i2c=%lu duty=%.3f excite=%.2f ripples=%d calib=%d dirty=%d stream=%d uptime=%lu heap=%lu\n",
+    out.printf("STATUS mode=%s modules=%d online=%lx fps=%.1f i2c=%lu duty=%.3f excite=%.2f ripples=%d calib=%d dirty=%d stream=%d uptime=%lu heap=%lu temp=%.1f ip=%s rssi=%d mqtt=%d\n",
                MODE_NAMES[mode], (int)numModules, (unsigned long)onlineMask, (float)fpsMeasured,
                (unsigned long)i2cHz, (float)dutyAvg, excite, nActive, (int)calibLed, dirty ? 1 : 0,
-               streamOn ? 1 : 0, (unsigned long)(millis() / 1000), (unsigned long)ESP.getFreeHeap());
+               streamOn ? 1 : 0, (unsigned long)(millis() / 1000), (unsigned long)ESP.getFreeHeap(),
+               chipTemp(), netIp().c_str(), (int)WiFi.RSSI(), mqttUp ? 1 : 0);
     ok(out, cmd);
 
   } else if (!strcmp(cmd, "help")) {
@@ -1113,12 +1133,15 @@ void handleCommand(char* line, Print& out) {
     ok(out, cmd);
 
   } else if (!strcmp(cmd, "stream")) {
+    // serial and MQTT each have their own stream
+    bool& on = cmdFromMqtt ? mqttStreamOn : streamOn;
+    int& fps = cmdFromMqtt ? mqttStreamFps : streamFps;
     if (a1 && !strcasecmp(a1, "on")) {
-      if (toInt(a2, iv)) streamFps = constrain(iv, 1, 30);
-      streamOn = true;
+      if (toInt(a2, iv)) fps = constrain(iv, 1, cmdFromMqtt ? 15 : 30);
+      on = true;
       lastStreamMs = 0;
     } else if (a1 && !strcasecmp(a1, "off")) {
-      streamOn = false;
+      on = false;
     } else {
       return fail(out, cmd, "use stream on [fps] | stream off");
     }
@@ -1156,7 +1179,7 @@ void handleCommand(char* line, Print& out) {
   }
 }
 
-// ── serial side (loop task) ──────────────────────────────────────────────
+// ── serial side (device task, core 0) ────────────────────────────────────
 char lineBuf[256];
 size_t lineLen = 0;
 bool lineTooLong = false;
@@ -1227,13 +1250,17 @@ void pollStream() {
 }
 
 // Onboard RGB, breathing softly: green = every board answers, amber = some
-// missing, red = none, blue = calibrating.
+// missing, red = none, blue breathing = calibrating, solid blue = IDENTIFY.
 void pollStatusLed() {
   if (!USE_STATUS_RGB) return;
   static uint32_t last = 0;
   uint32_t now = millis();
   if (now - last < 40) return;
   last = now;
+  if ((int32_t)(identifyUntil - now) > 0) {
+    rgbLedWrite(RGB_BUILTIN, 0, 0, 60);
+    return;
+  }
   float b = 0.25f + 0.75f * breathCurve(now / 6000.0f);
   int n = numModules;
   uint32_t want = (n >= 32) ? 0xFFFFFFFFu : ((1u << n) - 1);
@@ -1245,6 +1272,8 @@ void pollStatusLed() {
   else { r = 20; g = 0; bl = 0; }
   rgbLedWrite(RGB_BUILTIN, (uint8_t)(r * b), (uint8_t)(g * b), (uint8_t)(bl * b));
 }
+
+void deviceTask(void*);
 
 void setup() {
   Serial.begin(SERIAL_BAUD);
@@ -1265,13 +1294,26 @@ void setup() {
   }
 
   xTaskCreatePinnedToCore(ledTask, "leds", 8192, nullptr, 3, nullptr, LED_CORE);
+  xTaskCreatePinnedToCore(deviceTask, "device", 12288, nullptr, 1, nullptr, NET_CORE);
   Serial.printf("BOOT %s %s modules=%d\n", SCRIPT_NAME, FW_VERSION, (int)numModules);
 }
 
+// ── device task (core 0) ─────────────────────────────────────────────────
+// Serial, network, MQTT and the status LED. Blocking here (an MQTT connect
+// attempt, a flash save) only delays commands, never a frame.
+void deviceTask(void*) {
+  netBegin();
+  for (;;) {
+    pollSerial();
+    pollEvents();
+    pollStream();
+    pollStatusLed();
+    netTick();
+    vTaskDelay(1);
+  }
+}
+
+// Arduino's loop task runs on core 1 next to the LEDs; it has nothing to do.
 void loop() {
-  pollSerial();
-  pollEvents();
-  pollStream();
-  pollStatusLed();
-  delay(1);
+  vTaskDelete(nullptr);
 }
