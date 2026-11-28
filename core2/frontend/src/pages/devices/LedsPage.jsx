@@ -428,7 +428,7 @@ export default function LedsPage({ node, sendCommand, error }) {
       const box = stageRef.current;
       if (!cv || !box) return;
       const maxW = box.clientWidth;
-      const maxH = Math.max(240, window.innerHeight * 0.7);
+      const maxH = Math.max(240, window.innerHeight - 190);
       let w = maxW;
       let h = w / S.current.aspect;
       if (h > maxH) {
@@ -1055,278 +1055,274 @@ export default function LedsPage({ node, sendCommand, error }) {
   const otherParams = params.filter((p) => !grouped.has(p.name));
 
   return (
-    <div className="app device-page">
+    <div className="app device-page leds-page">
       <Link className="back-link" to="/devices">&larr; Back to devices</Link>
 
       <header className="header">
-        <div>
-          <h2>LEDs <span className="device-id">{node.device_id}</span></h2>
+        <div style={{ display: 'flex', alignItems: 'center', gap: 12, flexWrap: 'wrap' }}>
+          <h2 style={{ margin: 0 }}>LEDs <span className="device-id">{node.device_id}</span></h2>
           <div className={`status-badge ${online ? 'connected' : 'disconnected'}`}>{online ? 'Online' : 'Offline'}</div>
+        </div>
+        <div className="meta-row" style={{ gap: 16, margin: 0, flexWrap: 'wrap', justifyContent: 'flex-end' }}>
+          <span>Zone: <b>{node.zone || '-'}</b></span>
+          <span>FW: <b>{node.fw || '-'}</b></span>
+          <span>WiFi: <b>{tel.ip && tel.ip !== '-' ? tel.ip : '-'}</b>{typeof tel.wifi_rssi === 'number' ? ` (${tel.wifi_rssi} dBm)` : ''}</span>
+          <span>Boards: <b>{up}/{modules}</b></span>
+          <span>Mode: <b>{tel.mode || '-'}</b></span>
         </div>
       </header>
 
       {error && <div className="error-banner">{error}</div>}
 
-      <div className="meta-row">
-        <span>Zone: <b>{node.zone || '-'}</b></span>
-        <span>FW: <b>{node.fw || '-'}</b></span>
-        <span>WiFi: <b>{tel.ip && tel.ip !== '-' ? tel.ip : '-'}</b>{typeof tel.wifi_rssi === 'number' ? ` (${tel.wifi_rssi} dBm)` : ''}</span>
-        <span>Boards: <b>{up}/{modules}</b></span>
-        <span>Mode: <b>{tel.mode || '-'}</b></span>
-      </div>
-
-      <section className="card">
-        <h3>Field</h3>
-        <div style={ROW}>
-          {TOOLS.map(([t, label, title]) => (
-            <button key={t} className={`jog-btn${tool === t ? ' active' : ''}`} style={SM} title={title}
-              disabled={!online} onClick={() => setTool(t)}>{label}</button>
-          ))}
-          <span style={{ flex: 1 }} />
-          <label className="dim"><input type="checkbox" checked={markers} onChange={(e) => setMarkers(e.target.checked)} /> markers</label>
-          <label className="dim" title="size of the glow in the mirror">
-            glow <input type="range" min={0.4} max={2.5} step={0.05} value={glowSize}
-              onChange={(e) => setGlowSize(Number(e.target.value))} style={{ width: 80, verticalAlign: 'middle' }} />
-          </label>
-        </div>
-        <div ref={stageRef} style={{ position: 'relative', display: 'flex', justifyContent: 'center' }}>
-          <canvas ref={canvasRef}
-            style={{ display: 'block', borderRadius: 6, border: '1px solid #374151', touchAction: 'none', cursor: online ? 'crosshair' : 'default' }}
-            onPointerDown={onPointerDown} onPointerMove={onPointerMove} onPointerUp={release} onPointerCancel={release}
-            onPointerLeave={() => { S.current.hover = -1; }} />
-          {!online && !camOn && (
-            <div className="dim" style={{ position: 'absolute', top: '45%', left: 0, right: 0, textAlign: 'center', pointerEvents: 'none' }}>
-              The device is offline. Its LEDs show here when it's back.
-            </div>
-          )}
-        </div>
-        <p className="dim" style={{ minHeight: '1.4em', margin: '6px 0' }}>{hint}</p>
-        <p className="dim" style={{ fontVariantNumeric: 'tabular-nums', margin: 0 }}>
-          {tel.mode
-            ? `${tel.fps} fps · power ${(100 * (tel.duty || 0)).toFixed(0)}% of max · ripples ${tel.ripples} · stirred ${(100 * (tel.excite || 0)).toFixed(0)}% · placed ${placedCount}/${nLeds}`
-            : '—'}
-        </p>
-      </section>
-
-      <section className="card">
-        <h3>Mode</h3>
-        <div style={ROW}>
-          {MODES.map(([m, label, title]) => (
-            <button key={m} className={`jog-btn${tel.mode === m ? ' active' : ''}`} title={title} disabled={!online}
-              onClick={() => send(`mode ${m}`)}>{label}</button>
-          ))}
-          {tel.mode === 'calib' && <span className="dim">calibrating: one LED at a time</span>}
-        </div>
-      </section>
-
-      <section className="card">
-        <h3>Look</h3>
-        {!params.length && <p className="dim">The device hasn't reported its parameters yet.</p>}
-        {GROUPS.map(([title, names]) => {
-          const ps = names.map((n) => params.find((p) => p.name === n)).filter(Boolean);
-          if (!ps.length) return null;
-          return (
-            <div key={title} style={{ marginBottom: 10 }}>
-              <div className="dim" style={{ textAlign: 'left', fontSize: 12, textTransform: 'uppercase', letterSpacing: '.06em' }}>{title}</div>
-              {ps.map(paramRow)}
-            </div>
-          );
-        })}
-        {otherParams.length > 0 && (
-          <div>
-            <div className="dim" style={{ textAlign: 'left', fontSize: 12, textTransform: 'uppercase', letterSpacing: '.06em' }}>Other</div>
-            {otherParams.map(paramRow)}
-          </div>
-        )}
-        {params.length > 0 && <p className="dim">Hover a name for what it does. Changes show on the LEDs while you drag.</p>}
-      </section>
-
-      <section className="card">
-        <h3>Boards {devDirty && <span className="tag" style={{ marginLeft: 8, color: '#fbbf24' }}>unsaved</span>}</h3>
-        <div style={ROW}>
-          <label htmlFor="leds-modules">Boards</label>
-          <input id="leds-modules" type="number" min={1} max={16} value={modulesDraft ?? modules} style={NUM}
-            onChange={(e) => setModulesDraft(e.target.value)} />
-          <button className="jog-btn" style={SM} disabled={!online} onClick={setModules}>Set</button>
-          <span style={{ flex: 1 }} />
-          <select value={config.i2c || 400000} title="I2C clock" disabled={!online} onChange={(e) => send(`i2c ${e.target.value}`)}>
-            <option value={100000}>100 kHz</option>
-            <option value={400000}>400 kHz</option>
-            <option value={800000}>800 kHz</option>
-            <option value={1000000}>1 MHz</option>
-          </select>
-        </div>
-        <div style={{ display: 'grid', gridTemplateColumns: 'repeat(8, 1fr)', gap: 6, margin: '8px 0' }}>
-          {Array.from({ length: 16 }, (_, m) => {
-            const used = m < modules;
-            const ok = used && (onlineMask >> m) & 1;
-            return (
-              <button key={m} className="jog-btn" disabled={!used || !online}
-                title={used ? `board ${m} · 0x${(0x40 + m).toString(16)} · click to blink` : 'not in use'}
-                style={{ ...SM, opacity: used ? 1 : 0.35, borderColor: used ? (ok ? '#10b981' : '#dc2626') : undefined, color: used ? (ok ? '#34d399' : '#f87171') : undefined }}
-                onClick={() => send(`ident ${m}`)}>{m}</button>
-            );
-          })}
-        </div>
-        <p className="dim">Click a board to make it blink. Green answers, red doesn't. Address = 0x40 + number.</p>
-        <div style={ROW}>
-          <button className="jog-btn" style={SM} disabled={!online} onClick={scanBus}>Scan bus</button>
-          <button className="jog-btn" style={SM} disabled={!online} onClick={() => save(false)}>Save on device</button>
-          <label className="dim" title="save on the device a few seconds after any change">
-            <input type="checkbox" checked={autosave} onChange={(e) => setAutosave(e.target.checked)} /> auto-save
-          </label>
-          <span style={{ flex: 1 }} />
-          <button className="jog-btn" style={SM} disabled={!online} onClick={() => send('load', 4000)}>Reload from flash</button>
-          <button className="jog-btn halt-btn" style={SM} disabled={!online}
-            onClick={() => window.confirm('Forget every LED position, sensor and look setting on the device?') && send('factory', 4000)}>
-            Factory reset
-          </button>
-        </div>
-      </section>
-
-      <section className="card">
-        <h3>Camera</h3>
-        {!secure && (
-          <p className="dim" style={{ color: '#fbbf24' }}>
-            The browser only gives this page the camera over https or on localhost. Open the dashboard on the NUC itself
-            (localhost), or allow this address in chrome://flags/#unsafely-treat-insecure-origin-as-secure.
-          </p>
-        )}
-        <div style={ROW}>
-          <select value={camId} style={{ flex: 1, minWidth: 0 }}
-            onChange={(e) => { setCamId(e.target.value); if (camOn) startCam(e.target.value); }}>
-            <option value="">default camera</option>
-            {cams.map((c) => <option key={c.id} value={c.id}>{c.label}</option>)}
-          </select>
-          <button className={`jog-btn${camOn ? ' active' : ''}`} style={SM} onClick={() => (camOn ? stopCam() : startCam())}>
-            {camOn ? 'Stop' : 'Start'}
-          </button>
-        </div>
-        <div style={ROW}>
-          <label className="dim"><input type="checkbox" checked={showCam} onChange={(e) => setShowCam(e.target.checked)} /> show</label>
-          <span className="dim">dim</span>
-          <input type="range" min={0.05} max={1} step={0.05} value={camDim} onChange={(e) => setCamDim(Number(e.target.value))} style={{ width: 90 }} />
-          <label className="dim" title="best effort: not every camera lets the browser lock exposure">
-            <input type="checkbox" checked={lockExp} onChange={(e) => { setLockExp(e.target.checked); lockExposure(e.target.checked); }} /> lock exposure
-          </label>
-        </div>
-      </section>
-
-      <section className="card">
-        <h3>Calibrate <span className="tag" style={{ marginLeft: 8, color: placedCount < nLeds ? '#fbbf24' : undefined }}>{placedCount} / {nLeds} placed</span></h3>
-        <p className="dim">Point the camera at the LEDs, darken the room, keep the camera still. Each LED lights alone and the camera finds it.</p>
-        <div style={ROW}>
-          <span>LEDs</span>
-          <input type="number" min={0} max={Math.max(0, nLeds - 1)} value={cal.from} style={NUM}
-            onChange={(e) => setCal({ ...cal, from: +e.target.value })} />
-          <span>to</span>
-          <input type="number" min={0} max={Math.max(0, nLeds - 1)} value={calTo} style={NUM}
-            onChange={(e) => setCal({ ...cal, to: +e.target.value })} />
-          <label className="dim"><input type="checkbox" checked={cal.only} onChange={(e) => setCal({ ...cal, only: e.target.checked })} /> only unplaced</label>
-        </div>
-        <div style={ROW}>
-          <span title="camera frames to wait after each LED changes">settle</span>
-          <input type="number" min={1} max={30} value={cal.settle} style={NUM} onChange={(e) => setCal({ ...cal, settle: +e.target.value })} />
-          <span title="how much brighter (0-255) a spot must get to count">threshold</span>
-          <input type="number" min={5} max={200} value={cal.thresh} style={NUM} onChange={(e) => setCal({ ...cal, thresh: +e.target.value })} />
-          <label className="dim" title="new dark frame before every LED: slower, survives changing light">
-            <input type="checkbox" checked={cal.fresh} onChange={(e) => setCal({ ...cal, fresh: e.target.checked })} /> careful
-          </label>
-        </div>
-        <div style={ROW}>
-          <button className={`jog-btn${scan ? ' active' : ''}`} disabled={!online || !nLeds} onClick={autoScan}>{scan ? 'Stop' : 'Auto-scan'}</button>
-          <span className="dim">{calText}</span>
-        </div>
-        {scan && <progress value={scan.done} max={scan.total} style={{ width: '100%' }} />}
-        {missed.length > 0 && (
-          <div>
-            <p className="dim">Not seen. Click one to place it by hand:</p>
-            <div style={{ ...ROW, gap: 4 }}>
-              {missed.map((i) => (
-                <button key={i} className="jog-btn" style={{ ...SM, padding: '3px 7px' }} title={ledName(i)}
-                  onClick={async () => { await setTool('led'); selectLed(i); }}>{i}</button>
+      <div className="leds-layout">
+        <section className="leds-stage">
+            <div style={ROW}>
+              {TOOLS.map(([t, label, title]) => (
+                <button key={t} className={`jog-btn${tool === t ? ' active' : ''}`} style={SM} title={title}
+                  disabled={!online} onClick={() => setTool(t)}>{label}</button>
               ))}
+              <span style={{ flex: 1 }} />
+              <label className="dim"><input type="checkbox" checked={markers} onChange={(e) => setMarkers(e.target.checked)} /> markers</label>
+              <label className="dim" title="size of the glow in the mirror">
+                glow <input type="range" min={0.4} max={2.5} step={0.05} value={glowSize}
+                  onChange={(e) => setGlowSize(Number(e.target.value))} style={{ width: 80, verticalAlign: 'middle' }} />
+              </label>
             </div>
-          </div>
-        )}
+            <div ref={stageRef} style={{ position: 'relative', display: 'flex', justifyContent: 'center' }}>
+              <canvas ref={canvasRef}
+                style={{ display: 'block', borderRadius: 6, border: '1px solid #374151', touchAction: 'none', cursor: online ? 'crosshair' : 'default' }}
+                onPointerDown={onPointerDown} onPointerMove={onPointerMove} onPointerUp={release} onPointerCancel={release}
+                onPointerLeave={() => { S.current.hover = -1; }} />
+              {!online && !camOn && (
+                <div className="dim" style={{ position: 'absolute', top: '45%', left: 0, right: 0, textAlign: 'center', pointerEvents: 'none' }}>
+                  The device is offline. Its LEDs show here when it's back.
+                </div>
+              )}
+            </div>
+            <p className="dim" style={{ minHeight: '1.4em', margin: '6px 0' }}>{hint}</p>
+            <p className="dim" style={{ fontVariantNumeric: 'tabular-nums', margin: 0 }}>
+              {tel.mode
+                ? `${tel.fps} fps · power ${(100 * (tel.duty || 0)).toFixed(0)}% of max · ripples ${tel.ripples} · stirred ${(100 * (tel.excite || 0)).toFixed(0)}% · placed ${placedCount}/${nLeds}`
+                : '—'}
+            </p>
+        </section>
 
-        <h4 style={{ margin: '14px 0 4px', textAlign: 'left' }}>By hand</h4>
-        <div style={ROW}>
-          <button className="jog-btn" style={SM} title="previous LED (←)" onClick={() => selectLed(curLed - 1)}>‹</button>
-          <span>LED</span>
-          <input type="number" min={0} max={Math.max(0, nLeds - 1)} value={curLed} style={NUM} onChange={(e) => selectLed(+e.target.value)} />
-          <button className="jog-btn" style={SM} title="next LED (→)" onClick={() => selectLed(curLed + 1)}>›</button>
-          <span className="dim">{cur && cur.placed ? `at ${cur.x.toFixed(2)}, ${cur.y.toFixed(2)}` : 'not placed'}</span>
-        </div>
-        <div style={ROW}>
-          <button className={`jog-btn${tool === 'led' ? ' active' : ''}`} style={SM} disabled={!online}
-            onClick={() => setTool(tool === 'led' ? 'touch' : 'led')}>{tool === 'led' ? 'Done placing' : 'Place LEDs'}</button>
-          <label className="dim"><input type="checkbox" checked={autoAdv} onChange={(e) => setAutoAdv(e.target.checked)} /> next after click</label>
-          <button className="jog-btn" style={SM} disabled={!online} title="forget this LED's position (Del)" onClick={() => clearLed(curLed)}>Clear this</button>
-          <button className="jog-btn halt-btn" style={SM} disabled={!online}
-            onClick={() => window.confirm('Forget every LED position?') && send('posclear')}>Clear all</button>
-        </div>
-        <p className="dim">In Place LEDs, only the chosen LED is on. Click where it is. Keys: ← → choose, Del clear, Esc done.</p>
-      </section>
+        <aside className="leds-side">
+          <details className="leds-panel" open>
+            <summary>Boards {devDirty && <span className="tag" style={{ color: '#fbbf24' }}>unsaved</span>}<span className="tag">{up}/{modules} answering</span></summary>
+              <div style={ROW}>
+                <label htmlFor="leds-modules">Boards</label>
+                <input id="leds-modules" type="number" min={1} max={16} value={modulesDraft ?? modules} style={NUM}
+                  onChange={(e) => setModulesDraft(e.target.value)} />
+                <button className="jog-btn" style={SM} disabled={!online} onClick={setModules}>Set</button>
+                <span style={{ flex: 1 }} />
+                <select value={config.i2c || 400000} title="I2C clock" disabled={!online} onChange={(e) => send(`i2c ${e.target.value}`)}>
+                  <option value={100000}>100 kHz</option>
+                  <option value={400000}>400 kHz</option>
+                  <option value={800000}>800 kHz</option>
+                  <option value={1000000}>1 MHz</option>
+                </select>
+              </div>
+              <div style={{ display: 'grid', gridTemplateColumns: 'repeat(8, 1fr)', gap: 6, margin: '8px 0' }}>
+                {Array.from({ length: 16 }, (_, m) => {
+                  const used = m < modules;
+                  const ok = used && (onlineMask >> m) & 1;
+                  return (
+                    <button key={m} className="jog-btn" disabled={!used || !online}
+                      title={used ? `board ${m} · 0x${(0x40 + m).toString(16)} · click to blink` : 'not in use'}
+                      style={{ ...SM, opacity: used ? 1 : 0.35, borderColor: used ? (ok ? '#10b981' : '#dc2626') : undefined, color: used ? (ok ? '#34d399' : '#f87171') : undefined }}
+                      onClick={() => send(`ident ${m}`)}>{m}</button>
+                  );
+                })}
+              </div>
+              <p className="dim">Click a board to make it blink. Green answers, red doesn't. Address = 0x40 + number.</p>
+              <div style={ROW}>
+                <button className="jog-btn" style={SM} disabled={!online} onClick={scanBus}>Scan bus</button>
+                <button className="jog-btn" style={SM} disabled={!online} onClick={() => save(false)}>Save on device</button>
+                <label className="dim" title="save on the device a few seconds after any change">
+                  <input type="checkbox" checked={autosave} onChange={(e) => setAutosave(e.target.checked)} /> auto-save
+                </label>
+                <span style={{ flex: 1 }} />
+                <button className="jog-btn" style={SM} disabled={!online} onClick={() => send('load', 4000)}>Reload from flash</button>
+                <button className="jog-btn halt-btn" style={SM} disabled={!online}
+                  onClick={() => window.confirm('Forget every LED position, sensor and look setting on the device?') && send('factory', 4000)}>
+                  Factory reset
+                </button>
+              </div>
+          </details>
+          <details className="leds-panel" open>
+            <summary>Mode</summary>
+              <div style={ROW}>
+                {MODES.map(([m, label, title]) => (
+                  <button key={m} className={`jog-btn${tel.mode === m ? ' active' : ''}`} style={SM} title={title} disabled={!online}
+                    onClick={() => send(`mode ${m}`)}>{label}</button>
+                ))}
+                {tel.mode === 'calib' && <span className="dim">calibrating: one LED at a time</span>}
+              </div>
+          </details>
+          <details className="leds-panel">
+            <summary>Look</summary>
+              {!params.length && <p className="dim">The device hasn't reported its parameters yet.</p>}
+              {GROUPS.map(([title, names]) => {
+                const ps = names.map((n) => params.find((p) => p.name === n)).filter(Boolean);
+                if (!ps.length) return null;
+                return (
+                  <div key={title} style={{ marginBottom: 10 }}>
+                    <div className="dim" style={{ textAlign: 'left', fontSize: 12, textTransform: 'uppercase', letterSpacing: '.06em' }}>{title}</div>
+                    {ps.map(paramRow)}
+                  </div>
+                );
+              })}
+              {otherParams.length > 0 && (
+                <div>
+                  <div className="dim" style={{ textAlign: 'left', fontSize: 12, textTransform: 'uppercase', letterSpacing: '.06em' }}>Other</div>
+                  {otherParams.map(paramRow)}
+                </div>
+              )}
+              {params.length > 0 && <p className="dim">Hover a name for what it does. Changes show on the LEDs while you drag.</p>}
+          </details>
+          <details className="leds-panel" open>
+            <summary>Camera</summary>
+              {!secure && (
+                <p className="dim" style={{ color: '#fbbf24' }}>
+                  The browser only gives this page the camera over https or on localhost. Open the dashboard on the NUC itself
+                  (localhost), or allow this address in chrome://flags/#unsafely-treat-insecure-origin-as-secure.
+                </p>
+              )}
+              <div style={ROW}>
+                <select value={camId} style={{ flex: 1, minWidth: 0 }}
+                  onChange={(e) => { setCamId(e.target.value); if (camOn) startCam(e.target.value); }}>
+                  <option value="">default camera</option>
+                  {cams.map((c) => <option key={c.id} value={c.id}>{c.label}</option>)}
+                </select>
+                <button className={`jog-btn${camOn ? ' active' : ''}`} style={SM} onClick={() => (camOn ? stopCam() : startCam())}>
+                  {camOn ? 'Stop' : 'Start'}
+                </button>
+              </div>
+              <div style={ROW}>
+                <label className="dim"><input type="checkbox" checked={showCam} onChange={(e) => setShowCam(e.target.checked)} /> show</label>
+                <span className="dim">dim</span>
+                <input type="range" min={0.05} max={1} step={0.05} value={camDim} onChange={(e) => setCamDim(Number(e.target.value))} style={{ width: 90 }} />
+                <label className="dim" title="best effort: not every camera lets the browser lock exposure">
+                  <input type="checkbox" checked={lockExp} onChange={(e) => { setLockExp(e.target.checked); lockExposure(e.target.checked); }} /> lock exposure
+                </label>
+              </div>
+          </details>
+          <details className="leds-panel" open>
+            <summary>Calibrate <span className="tag" style={{ color: placedCount < nLeds ? '#fbbf24' : undefined }}>{placedCount} / {nLeds} placed</span></summary>
+              <p className="dim">Point the camera at the LEDs, darken the room, keep the camera still. Each LED lights alone and the camera finds it.</p>
+              <div style={ROW}>
+                <span>LEDs</span>
+                <input type="number" min={0} max={Math.max(0, nLeds - 1)} value={cal.from} style={NUM}
+                  onChange={(e) => setCal({ ...cal, from: +e.target.value })} />
+                <span>to</span>
+                <input type="number" min={0} max={Math.max(0, nLeds - 1)} value={calTo} style={NUM}
+                  onChange={(e) => setCal({ ...cal, to: +e.target.value })} />
+                <label className="dim"><input type="checkbox" checked={cal.only} onChange={(e) => setCal({ ...cal, only: e.target.checked })} /> only unplaced</label>
+              </div>
+              <div style={ROW}>
+                <span title="camera frames to wait after each LED changes">settle</span>
+                <input type="number" min={1} max={30} value={cal.settle} style={NUM} onChange={(e) => setCal({ ...cal, settle: +e.target.value })} />
+                <span title="how much brighter (0-255) a spot must get to count">threshold</span>
+                <input type="number" min={5} max={200} value={cal.thresh} style={NUM} onChange={(e) => setCal({ ...cal, thresh: +e.target.value })} />
+                <label className="dim" title="new dark frame before every LED: slower, survives changing light">
+                  <input type="checkbox" checked={cal.fresh} onChange={(e) => setCal({ ...cal, fresh: e.target.checked })} /> careful
+                </label>
+              </div>
+              <div style={ROW}>
+                <button className={`jog-btn${scan ? ' active' : ''}`} style={SM} disabled={!online || !nLeds} onClick={autoScan}>{scan ? 'Stop' : 'Auto-scan'}</button>
+                <span className="dim">{calText}</span>
+              </div>
+              {scan && <progress value={scan.done} max={scan.total} style={{ width: '100%' }} />}
+              {missed.length > 0 && (
+                <div>
+                  <p className="dim">Not seen. Click one to place it by hand:</p>
+                  <div style={{ ...ROW, gap: 4 }}>
+                    {missed.map((i) => (
+                      <button key={i} className="jog-btn" style={{ ...SM, padding: '3px 7px' }} title={ledName(i)}
+                        onClick={async () => { await setTool('led'); selectLed(i); }}>{i}</button>
+                    ))}
+                  </div>
+                </div>
+              )}
 
-      <section className="card">
-        <h3>Sensors <span className="tag" style={{ marginLeft: 8 }}>{usedSensors.length}</span></h3>
-        {!usedSensors.length && <p className="dim">No sensors yet.</p>}
-        {usedSensors.map((q) => (
-          <div key={q.j} style={{ ...ROW, padding: '4px 6px', borderRadius: 6, background: q.down ? 'rgba(143,211,255,0.15)' : 'transparent' }}>
-            <b style={{ color: SENSOR, width: 30, textAlign: 'left' }}>S{q.j}</b>
-            <span className="dim" style={{ fontFamily: 'var(--mono)', width: 90 }}>{q.x.toFixed(2)}, {q.y.toFixed(2)}</span>
-            <label className="dim">pin <input type="number" min={-1} max={48} defaultValue={q.pin} key={`pin-${q.j}-${q.pin}`} style={{ width: 54 }}
-              onBlur={(e) => { const v = Math.round(+e.target.value); if (v !== q.pin) { S.current.sensors[q.j].pin = v; sendSensor(q.j); } }} /></label>
-            <label className="dim"><input type="checkbox" checked={q.activeLow}
-              onChange={(e) => { S.current.sensors[q.j].activeLow = e.target.checked; sendSensor(q.j); bump(); }} /> active low</label>
-            <span style={{ flex: 1 }} />
-            <button className="jog-btn" style={SM} title="one ripple from here" disabled={!online} onClick={() => send(`trig ${q.j}`)}>Fire</button>
-            <button className="jog-btn" style={SM} title="click a new spot for it" disabled={!online}
-              onClick={() => { setCurSensor(q.j); setTool('sensor'); }}>Move</button>
-            <button className="jog-btn halt-btn" style={SM} title="remove" disabled={!online} onClick={() => removeSensor(q.j)}>×</button>
-          </div>
-        ))}
-        <div style={ROW}>
-          <button className="jog-btn" style={SM} disabled={!online} onClick={() => {
-            const j = S.current.sensors.findIndex((q) => !q.used);
-            if (j < 0) { alert('All 16 sensors are in use.'); return; }
-            setCurSensor(j);
-            setTool('sensor');
-          }}>Add sensor</button>
-          <span className="dim">then click where it is</span>
-        </div>
-        <p className="dim">pin −1 = virtual (fired from here). Real sensors: a GPIO; active low uses the internal pull-up (switch to GND). Sensors over MQTT come later.</p>
-      </section>
-
-      <section className="card">
-        <h3>Layout file</h3>
-        <p className="dim">A backup of LED positions, sensors and look, as JSON. Same file as the USB console's.</p>
-        <div style={ROW}>
-          <button className="jog-btn" style={SM} disabled={!nLeds} onClick={exportLayout}>Export</button>
-          <button className="jog-btn" style={SM} disabled={!online} onClick={() => fileRef.current.click()}>Import…</button>
-          <input ref={fileRef} type="file" accept=".json,application/json" hidden
-            onChange={(e) => { const f = e.target.files[0]; e.target.value = ''; importLayout(f); }} />
-        </div>
-      </section>
-
-      <section className="card">
-        <h3>Console</h3>
-        <div ref={logRef} style={{ background: '#111827', borderRadius: 6, padding: 8, height: 180, overflowY: 'auto', textAlign: 'left', fontFamily: 'var(--mono)', fontSize: 12 }}>
-          {logLines.length === 0 && <div className="dim">Device replies show here. Try help.</div>}
-          {logLines.map((l) => <div key={l.k} style={{ color: LOG_COLORS[l.kind] || '#d1d5db', whiteSpace: 'pre-wrap' }}>{l.text}</div>)}
-        </div>
-        <div style={ROW}>
-          <input type="text" value={cmdText} placeholder="command, e.g. help" autoComplete="off" spellCheck={false}
-            style={{ flex: 1, minWidth: 0, fontFamily: 'var(--mono)' }}
-            onChange={(e) => setCmdText(e.target.value)} onKeyDown={(e) => e.key === 'Enter' && runConsole()} />
-          <button className="jog-btn" style={SM} disabled={!online} onClick={runConsole}>Send</button>
-        </div>
-      </section>
-
-      <CommandPanel deviceId={node.device_id} capabilities={caps.subscribes || []} onCommand={sendCommand} />
-
-      {meta.host && <p className="dim">host {meta.host} · {meta.chip} · SDA {meta.sda} / SCL {meta.scl}</p>}
+              <h4 style={{ margin: '14px 0 4px', fontSize: 13 }}>By hand</h4>
+              <div style={ROW}>
+                <button className="jog-btn" style={SM} title="previous LED (←)" onClick={() => selectLed(curLed - 1)}>‹</button>
+                <span>LED</span>
+                <input type="number" min={0} max={Math.max(0, nLeds - 1)} value={curLed} style={NUM} onChange={(e) => selectLed(+e.target.value)} />
+                <button className="jog-btn" style={SM} title="next LED (→)" onClick={() => selectLed(curLed + 1)}>›</button>
+                <span className="dim">{cur && cur.placed ? `at ${cur.x.toFixed(2)}, ${cur.y.toFixed(2)}` : 'not placed'}</span>
+              </div>
+              <div style={ROW}>
+                <button className={`jog-btn${tool === 'led' ? ' active' : ''}`} style={SM} disabled={!online}
+                  onClick={() => setTool(tool === 'led' ? 'touch' : 'led')}>{tool === 'led' ? 'Done placing' : 'Place LEDs'}</button>
+                <label className="dim"><input type="checkbox" checked={autoAdv} onChange={(e) => setAutoAdv(e.target.checked)} /> next after click</label>
+                <button className="jog-btn" style={SM} disabled={!online} title="forget this LED's position (Del)" onClick={() => clearLed(curLed)}>Clear this</button>
+                <button className="jog-btn halt-btn" style={SM} disabled={!online}
+                  onClick={() => window.confirm('Forget every LED position?') && send('posclear')}>Clear all</button>
+              </div>
+              <p className="dim">In Place LEDs, only the chosen LED is on. Click where it is. Keys: ← → choose, Del clear, Esc done.</p>
+          </details>
+          <details className="leds-panel" open>
+            <summary>Sensors <span className="tag">{usedSensors.length}</span></summary>
+              {!usedSensors.length && <p className="dim">No sensors yet.</p>}
+              {usedSensors.map((q) => (
+                <div key={q.j} style={{ ...ROW, padding: '4px 6px', borderRadius: 6, background: q.down ? 'rgba(143,211,255,0.15)' : 'transparent' }}>
+                  <b style={{ color: SENSOR, width: 30, textAlign: 'left' }}>S{q.j}</b>
+                  <span className="dim" style={{ fontFamily: 'var(--mono)', width: 90 }}>{q.x.toFixed(2)}, {q.y.toFixed(2)}</span>
+                  <label className="dim">pin <input type="number" min={-1} max={48} defaultValue={q.pin} key={`pin-${q.j}-${q.pin}`} style={{ width: 54 }}
+                    onBlur={(e) => { const v = Math.round(+e.target.value); if (v !== q.pin) { S.current.sensors[q.j].pin = v; sendSensor(q.j); } }} /></label>
+                  <label className="dim"><input type="checkbox" checked={q.activeLow}
+                    onChange={(e) => { S.current.sensors[q.j].activeLow = e.target.checked; sendSensor(q.j); bump(); }} /> active low</label>
+                  <span style={{ flex: 1 }} />
+                  <button className="jog-btn" style={SM} title="one ripple from here" disabled={!online} onClick={() => send(`trig ${q.j}`)}>Fire</button>
+                  <button className="jog-btn" style={SM} title="click a new spot for it" disabled={!online}
+                    onClick={() => { setCurSensor(q.j); setTool('sensor'); }}>Move</button>
+                  <button className="jog-btn halt-btn" style={SM} title="remove" disabled={!online} onClick={() => removeSensor(q.j)}>×</button>
+                </div>
+              ))}
+              <div style={ROW}>
+                <button className="jog-btn" style={SM} disabled={!online} onClick={() => {
+                  const j = S.current.sensors.findIndex((q) => !q.used);
+                  if (j < 0) { alert('All 16 sensors are in use.'); return; }
+                  setCurSensor(j);
+                  setTool('sensor');
+                }}>Add sensor</button>
+                <span className="dim">then click where it is</span>
+              </div>
+              <p className="dim">pin −1 = virtual (fired from here). Real sensors: a GPIO; active low uses the internal pull-up (switch to GND). Sensors over MQTT come later.</p>
+          </details>
+          <details className="leds-panel">
+            <summary>Layout file</summary>
+              <p className="dim">A backup of LED positions, sensors and look, as JSON. Same file as the USB console's.</p>
+              <div style={ROW}>
+                <button className="jog-btn" style={SM} disabled={!nLeds} onClick={exportLayout}>Export</button>
+                <button className="jog-btn" style={SM} disabled={!online} onClick={() => fileRef.current.click()}>Import…</button>
+                <input ref={fileRef} type="file" accept=".json,application/json" hidden
+                  onChange={(e) => { const f = e.target.files[0]; e.target.value = ''; importLayout(f); }} />
+              </div>
+          </details>
+          <details className="leds-panel">
+            <summary>Console</summary>
+              <div ref={logRef} style={{ background: '#111827', borderRadius: 6, padding: 8, height: 180, overflowY: 'auto', textAlign: 'left', fontFamily: 'var(--mono)', fontSize: 12 }}>
+                {logLines.length === 0 && <div className="dim">Device replies show here. Try help.</div>}
+                {logLines.map((l) => <div key={l.k} style={{ color: LOG_COLORS[l.kind] || '#d1d5db', whiteSpace: 'pre-wrap' }}>{l.text}</div>)}
+              </div>
+              <div style={ROW}>
+                <input type="text" value={cmdText} placeholder="command, e.g. help" autoComplete="off" spellCheck={false}
+                  style={{ flex: 1, minWidth: 0, fontFamily: 'var(--mono)' }}
+                  onChange={(e) => setCmdText(e.target.value)} onKeyDown={(e) => e.key === 'Enter' && runConsole()} />
+                <button className="jog-btn" style={SM} disabled={!online} onClick={runConsole}>Send</button>
+              </div>
+          </details>
+          <details className="leds-panel">
+            <summary>Raw commands</summary>
+            <CommandPanel deviceId={node.device_id} capabilities={caps.subscribes || []} onCommand={sendCommand} />
+            {meta.host && <p className="dim">host {meta.host} · {meta.chip} · SDA {meta.sda} / SCL {meta.scl}</p>}
+          </details>
+        </aside>
+      </div>
 
       <video ref={videoRef} playsInline muted
         style={{ position: 'absolute', left: -9999, top: 0, width: 2, height: 2, opacity: 0, pointerEvents: 'none' }} />

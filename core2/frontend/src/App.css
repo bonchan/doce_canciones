@@ -698,3 +698,92 @@
   cursor: pointer;
 }
 .delete-device:hover { background: #7f1d1d; }
+
+/* ── leds page (esp32S3_leds): wide, the field on the left, options on the right ── */
+.leds-page {
+  max-width: none;
+}
+
+.leds-layout {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) 400px;
+  gap: 16px;
+  align-items: start;
+}
+
+.leds-stage {
+  position: sticky;
+  top: 12px;
+  min-width: 0;
+}
+
+.leds-side {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  min-width: 0;
+}
+
+.leds-panel {
+  background: #1f2937;
+  border: 1px solid #374151;
+  border-radius: 10px;
+  padding: 0 14px;
+  font-size: 13px;
+}
+
+.leds-panel[open] {
+  padding-bottom: 10px;
+}
+
+.leds-panel > summary {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 10px 0;
+  cursor: pointer;
+  font-weight: bold;
+  color: #e5e7eb;
+  list-style: none;
+  user-select: none;
+}
+
+.leds-panel > summary::-webkit-details-marker {
+  display: none;
+}
+
+.leds-panel > summary::before {
+  content: '▸';
+  color: #6b7280;
+  transition: transform 0.15s;
+}
+
+.leds-panel[open] > summary::before {
+  transform: rotate(90deg);
+}
+
+.leds-panel p {
+  margin: 6px 0;
+  font-size: 12px;
+}
+
+.leds-panel select,
+.leds-panel input[type='number'],
+.leds-panel input[type='text'] {
+  background: #111827;
+  border: 1px solid #374151;
+  border-radius: 6px;
+  color: #e5e7eb;
+  padding: 4px 6px;
+  font: inherit;
+}
+
+@media (max-width: 1000px) {
+  .leds-layout {
+    grid-template-columns: minmax(0, 1fr);
+  }
+
+  .leds-stage {
+    position: static;
+  }
+}
