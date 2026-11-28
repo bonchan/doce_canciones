@@ -700,8 +700,12 @@
 .delete-device:hover { background: #7f1d1d; }
 
 /* ── leds page (esp32S3_leds): wide, the field on the left, options on the right ── */
+/* a definite width: in #root's flex column, .device-page's auto margins would
+   otherwise size the page to its content, and the canvas sizes itself to the
+   page, so each one would keep nudging the other bigger */
 .leds-page {
   max-width: none;
+  width: 100%;
 }
 
 .leds-layout {

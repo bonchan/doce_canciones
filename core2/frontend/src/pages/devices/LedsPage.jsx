@@ -436,10 +436,14 @@ export default function LedsPage({ node, sendCommand, error }) {
         w = h * S.current.aspect;
       }
       const dpr = window.devicePixelRatio || 1;
+      w = Math.floor(w);
+      h = Math.floor(h);
+      const cw = Math.max(1, Math.round((w - 2) * dpr));  // inside the 1px border
+      const ch = Math.max(1, Math.round((h - 2) * dpr));
       cv.style.width = `${w}px`;
       cv.style.height = `${h}px`;
-      cv.width = Math.max(1, Math.round(w * dpr));
-      cv.height = Math.max(1, Math.round(h * dpr));
+      if (cv.width !== cw) cv.width = cw;
+      if (cv.height !== ch) cv.height = ch;
     };
     fitRef.current = fit;
     fit();
@@ -1090,7 +1094,7 @@ export default function LedsPage({ node, sendCommand, error }) {
             </div>
             <div ref={stageRef} style={{ position: 'relative', display: 'flex', justifyContent: 'center' }}>
               <canvas ref={canvasRef}
-                style={{ display: 'block', borderRadius: 6, border: '1px solid #374151', touchAction: 'none', cursor: online ? 'crosshair' : 'default' }}
+                style={{ display: 'block', boxSizing: 'border-box', maxWidth: '100%', borderRadius: 6, border: '1px solid #374151', touchAction: 'none', cursor: online ? 'crosshair' : 'default' }}
                 onPointerDown={onPointerDown} onPointerMove={onPointerMove} onPointerUp={release} onPointerCancel={release}
                 onPointerLeave={() => { S.current.hover = -1; }} />
               {!online && !camOn && (
