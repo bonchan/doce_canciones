@@ -262,7 +262,7 @@ float chipTemp() {
 }
 
 void publishTelemetry(uint32_t now, bool force) {
-  if (mqttStreamOn && now - lastMqttCmdMs > MQTT_STREAM_IDLE_MS) mqttStreamOn = false;
+  if (mqttStreamOn && (int32_t)(now - lastMqttCmdMs) > (int32_t)MQTT_STREAM_IDLE_MS) mqttStreamOn = false;
   uint32_t every = mqttStreamOn ? 1000u / mqttStreamFps : TELEMETRY_MS;
   if (!force && now - lastTelemetryMs < every) return;
   lastTelemetryMs = now;
@@ -451,6 +451,7 @@ void netTick() {
 
   mqtt.loop();
   servePending();
+  now = millis();
   publishConfigIfChanged(now, false);
   publishTelemetry(now, false);
 }
