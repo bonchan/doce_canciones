@@ -136,11 +136,21 @@
 .telemetry-row {
   display: flex;
   justify-content: space-between;
+  gap: 12px;
   color: #d1d5db;
 }
 
 .telemetry-row span:first-child {
   color: #6b7280;
+  flex-shrink: 0;
+}
+
+/* long values (e.g. the leds `f` frame) get cut with … instead of widening the card */
+.telemetry-row span:last-child {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 
 .dim {
