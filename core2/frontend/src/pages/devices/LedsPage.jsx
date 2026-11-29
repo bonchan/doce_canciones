@@ -252,6 +252,13 @@ export default function LedsPage({ node, sendCommand, error }) {
   const config = node.config || {};
   const meta = node.meta || {};
   const online = !!node.online;
+  // telemetry object current when the device last came online = stale
+  const [wasOnline, setWasOnline] = useState(online);
+  const [staleTel, setStaleTel] = useState(null);
+  if (online !== wasOnline) {
+    setWasOnline(online);
+    if (online) setStaleTel(node.telemetry || null);
+  }
   const { fire, send } = useLine(node, sendCommand);
   const fireRef = useRef(fire);
 
@@ -1031,7 +1038,11 @@ export default function LedsPage({ node, sendCommand, error }) {
   };
 
   // ── render ─────────────────────────────────────────────────────────────
-  const onlineMask = tel.online || 0;
+  // Board states are only trusted from telemetry sent while the device is up:
+  // offline they go blank, and on reconnect the old telemetry is ignored until
+  // the first fresh one lands, so no ghost greens/reds from the last session.
+  const boardsKnown = online && !!node.telemetry && node.telemetry !== staleTel;
+  const onlineMask = boardsKnown ? (tel.online || 0) : 0;
   let up = 0;
   for (let m = 0; m < modules; m++) up += (onlineMask >> m) & 1;
   const placedCount = posList.filter((p) => p.placed).length;
@@ -1071,7 +1082,7 @@ export default function LedsPage({ node, sendCommand, error }) {
           <span>Zone: <b>{node.zone || '-'}</b></span>
           <span>FW: <b>{node.fw || '-'}</b></span>
           <span>WiFi: <b>{tel.ip && tel.ip !== '-' ? tel.ip : '-'}</b>{typeof tel.wifi_rssi === 'number' ? ` (${tel.wifi_rssi} dBm)` : ''}</span>
-          <span>Boards: <b>{up}/{modules}</b></span>
+          <span>Boards: <b>{boardsKnown ? up : "—"}/{modules}</b></span>
           <span>Mode: <b>{tel.mode || '-'}</b></span>
           <span title="chip die temperature (reads hotter than the case)">
             Chip: <b style={{ color: tel.temp >= 70 ? '#f87171' : tel.temp >= 60 ? '#fbbf24' : undefined }}>
@@ -1118,15 +1129,17 @@ export default function LedsPage({ node, sendCommand, error }) {
 
         <aside className="leds-side">
           <details className="leds-panel" open>
-            <summary>Boards {devDirty && <span className="tag" style={{ color: '#fbbf24' }}>unsaved</span>}<span className="tag">{up}/{modules} answering</span></summary>
+            <summary>Boards {devDirty && <span className="tag" style={{ color: '#fbbf24' }}>unsaved</span>}<span className="tag">{boardsKnown ? up : "—"}/{modules} answering</span></summary>
               <div style={ROW}>
                 <label htmlFor="leds-modules">Boards</label>
                 <input id="leds-modules" type="number" min={1} max={16} value={modulesDraft ?? modules} style={NUM}
                   onChange={(e) => setModulesDraft(e.target.value)} />
                 <button className="jog-btn" style={SM} disabled={!online} onClick={setModules}>Set</button>
                 <span style={{ flex: 1 }} />
-                <select value={config.i2c || 400000} title="I2C clock" disabled={!online} onChange={(e) => send(`i2c ${e.target.value}`)}>
+                <select value={config.i2c || 300000} title="I2C clock" disabled={!online} onChange={(e) => send(`i2c ${e.target.value}`)}>
                   <option value={100000}>100 kHz</option>
+                  <option value={200000}>200 kHz</option>
+                  <option value={300000}>300 kHz</option>
                   <option value={400000}>400 kHz</option>
                   <option value={800000}>800 kHz</option>
                   <option value={1000000}>1 MHz</option>
@@ -1136,10 +1149,11 @@ export default function LedsPage({ node, sendCommand, error }) {
                 {Array.from({ length: 16 }, (_, m) => {
                   const used = m < modules;
                   const ok = used && (onlineMask >> m) & 1;
+                  const lit = used && boardsKnown;
                   return (
                     <button key={m} className="jog-btn" disabled={!used || !online}
                       title={used ? `board ${m} · 0x${(0x40 + m).toString(16)} · click to blink` : 'not in use'}
-                      style={{ ...SM, opacity: used ? 1 : 0.35, borderColor: used ? (ok ? '#10b981' : '#dc2626') : undefined, color: used ? (ok ? '#34d399' : '#f87171') : undefined }}
+                      style={{ ...SM, opacity: used ? 1 : 0.35, borderColor: lit ? (ok ? '#10b981' : '#dc2626') : undefined, color: lit ? (ok ? '#34d399' : '#f87171') : undefined }}
                       onClick={() => send(`ident ${m}`)}>{m}</button>
                   );
                 })}

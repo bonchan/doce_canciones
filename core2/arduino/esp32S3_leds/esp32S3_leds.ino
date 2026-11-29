@@ -91,7 +91,7 @@ const int PIN_SDA = 8;
 const int PIN_SCL = 9;
 
 const uint32_t SERIAL_BAUD = 921600;  // ignored on native USB, used by UART bridges
-const uint32_t I2C_DEFAULT_HZ = 400000;
+const uint32_t I2C_DEFAULT_HZ = 300000;  // 16 boards on a long chain: 400k is marginal at the far end
 
 // Onboard RGB LED as a status light. Most S3 DevKits: GPIO48 (v1.1: 38).
 #ifndef RGB_BUILTIN
