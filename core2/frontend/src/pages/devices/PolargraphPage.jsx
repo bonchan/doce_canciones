@@ -4,7 +4,7 @@ import CommandPanel from '../../components/CommandPanel';
 import PolargraphStage from '../../components/PolargraphStage';
 import {
   PARAMS, DEFAULTS, valid, geometry, reachable, radiusFromDrop, toCords,
-  sunLine, todayNumber, dayNumberFromISO, isoFromDayNumber, createSim, estimate,
+  sunLine, todayNumber, dayNumberFromISO, isoFromDayNumber, createSim, estimate, hhmm, openSeconds,
 } from '../../lib/polargraph';
 import './PolargraphPage.css';
 
@@ -12,17 +12,20 @@ import './PolargraphPage.css';
 // works out the line and the dead zone on its own (polar_*.h there, lib/polargraph.js here), so it keeps
 // going without this page, the backend or the WiFi.
 //
-//   MODE {m: stop|test|sim|live}   live: home, go to the start, pen down, draw, pen up, wait, again
+//   MODE {m: stop|test|sim|live}   live: home, go to the start, pen down, draw, pen up, go up to wait, again;
+//                                  out of hours it stays at home
 //                                  sim: the same on the device, with the motors and the pen disconnected
 //                                  test: everything by hand, nothing by itself
 //   ESTOP / RESET                  stops at once and stays stopped until RESET
 //   SET {key: value}               settings, kept in the device (see PARAMS in lib/polargraph.js)
 //
 // The device's settings come back as node.config (retained), what it's doing as node.telemetry:
-//   mode, st (home travel pendown draw penup wait clock move jog feed idle estop), es (emergency stop),
+//   mode, st (home travel pendown draw penup park wait closed clock move jog feed idle estop),
+//   es (emergency stop),
 //   kn (it knows where it is), x, y, pen, lend/rend (endstops), pr (0..1 of the line), n (lines done),
 //   wait (s), err, dl/dr (mm off found at the last homing), rel (mm the switches need to let go),
-//   k (mm per degree), t (its clock), guess (that clock is a guess), busy, qlen/qclr/qacc (text).
+//   k (mm per degree), t (its clock), guess (that clock is a guess), vt (the dry run's own clock), busy,
+//   qlen/qclr/qacc (text).
 //
 // "Simulation" is only this page: it moves nothing, not even in the device.
 
@@ -31,7 +34,7 @@ const MODES = [
   ['stop', 'Stop', 'Finish now: pen up, motors still'],
   ['test', 'Test', 'Move it by hand, try things out'],
   ['sim', 'Dry run', 'The device does everything LIVE does, without moving the motors or the pen'],
-  ['live', 'Live', 'Draws today\'s sun line, waits, draws it again...'],
+  ['live', 'Live', 'Draws today\'s sun line, waits, draws it again... between its hours'],
 ];
 const STEPS = [1, 10, 50, 100];
 const HANDLED = ['MODE', 'ESTOP', 'RESET', 'HALT', 'HOME', 'ZERO', 'OFF', 'JOG', 'MOVE_ABS', 'MOVE_REL', 'PEN', 'FEED',
@@ -49,14 +52,16 @@ const mmss = (s) => {
 const clock = (t, tz) => new Date((t + tz * 3600) * 1000).toISOString().slice(11, 16);
 
 // What the machine is doing, in words. Works for the device's telemetry and for the simulation.
-function describe(st, { pr = 0, wait = 0, n = 0 } = {}) {
+function describe(st, { pr = 0, wait = 0 }, cfg) {
   switch (st) {
     case 'home': return 'Homing: winding up to the endstops';
     case 'travel': return 'Going to the start of the line';
     case 'pendown': return 'Lowering the pen';
     case 'draw': return `Drawing, ${Math.round(pr * 100)}%`;
     case 'penup': return 'Lifting the pen';
-    case 'wait': return `Waiting, line ${n + 1} in ${mmss(wait)}`;
+    case 'park': return 'Going to where it waits';
+    case 'wait': return `Waiting, next line in ${mmss(wait)}`;
+    case 'closed': return `Out of hours, starts at ${hhmm(cfg.open)} (in ${mmss(wait)})`;
     case 'clock': return 'Waiting to know what day it is';
     case 'move': return 'Moving';
     case 'jog': return 'Jogging';
@@ -112,7 +117,12 @@ function useSettings(node, ready, sendCommand) {
 function Field({ f, k, label }) {
   const p = PARAMS[k];
   const [text, setText] = useState(null); // null: not being edited
-  const read = (s) => (s.trim() === '' ? NaN : Number(s.replace(',', '.')));
+  // hours are minutes of the day, shown as HH:MM
+  const write = (v) => (p.time ? hhmm(v) : String(round(v)));
+  const read = (s) => {
+    if (p.time) return /^\d\d:\d\d/.test(s) ? Number(s.slice(0, 2)) * 60 + Number(s.slice(3, 5)) : NaN;
+    return s.trim() === '' ? NaN : Number(s.replace(',', '.'));
+  };
   const bad = text !== null && !valid(k, read(text));
 
   const change = (s) => {
@@ -139,9 +149,9 @@ function Field({ f, k, label }) {
         </select>
       ) : (
         <input
-          type="text"
-          inputMode="decimal"
-          value={text ?? String(round(f.cfg[k]))}
+          type={p.time ? 'time' : 'text'}
+          inputMode={p.time ? undefined : 'decimal'}
+          value={text ?? write(f.cfg[k])}
           onChange={(e) => change(e.target.value)}
           onBlur={finish}
           onKeyDown={(e) => {
@@ -150,7 +160,7 @@ function Field({ f, k, label }) {
           }}
         />
       )}
-      <em>{bad ? `${p.min} to ${p.max}` : p.unit || ''}</em>
+      <em>{bad && !p.time ? `${p.min} to ${p.max}` : p.unit || ''}</em>
     </label>
   );
 }
@@ -219,15 +229,15 @@ function Hold({ l, r, onJog, disabled, children, title }) {
 }
 
 // ── simulation, only in this page ─────────────────────────────────────────
-function useSim({ cfg, g, line, on, playing, rate, drawRef }) {
+function useSim({ cfg, g, start, lineFor, on, playing, rate, drawRef }) {
   const ref = useRef(null);
   const [view, setView] = useState(null);
   const [round_, setRound] = useState(0);
 
   useEffect(() => {
-    ref.current = on ? createSim(cfg, g, line) : null;
+    ref.current = on ? createSim(cfg, g, start, lineFor) : null;
     drawRef.current?.();
-  }, [on, cfg, g, line, round_, drawRef]);
+  }, [on, cfg, g, start, lineFor, round_, drawRef]);
 
   useEffect(() => {
     if (!on || !playing) return undefined;
@@ -241,7 +251,7 @@ function useSim({ cfg, g, line, on, playing, rate, drawRef }) {
         drawRef.current?.();
         if (now - shown > 120) {
           shown = now;
-          setView({ st: sim.st, t: sim.t, pr: sim.pr, wait: sim.wait, n: sim.lines, log: sim.log.slice(0, 5) });
+          setView({ st: sim.st, now: sim.clock(), pr: sim.pr, wait: sim.wait, n: sim.lines, log: sim.log.slice(0, 5) });
         }
       }
       last = now;
@@ -286,10 +296,19 @@ export default function PolargraphPage({ node, sendCommand, drawText, cancelDraw
   const rate = Math.max(1, Math.round(10 ** ((ratePos / 100) * 3.3))); // 1× .. 2000×
   const [simDate, setSimDate] = useState('');
   const day = simOn && simDate ? dayNumberFromISO(simDate) : today;
-  const line = useMemo(() => sunLine(cfg, g, day), [cfg, g, day]);
+  const lineFor = useMemo(() => {
+    const made = new Map();
+    return (d) => {
+      if (!made.has(d)) made.set(d, sunLine(cfg, g, d));
+      return made.get(d);
+    };
+  }, [cfg, g]);
+  const line = useMemo(() => lineFor(day), [lineFor, day]);
+  // the simulated day starts when it opens, at 9 if it's always open
+  const simStart = day * 86400 - cfg.tz * 3600 + (cfg.hours ? cfg.open : 540) * 60;
   const time = useMemo(() => estimate(cfg, g, line), [cfg, g, line]);
   const drawRef = useRef(null);
-  const sim = useSim({ cfg, g, line, on: simOn, playing, rate, drawRef });
+  const sim = useSim({ cfg, g, start: simStart, lineFor, on: simOn, playing, rate, drawRef });
 
   // ── commands ──
   const send = useCallback((cmd, params = {}) => sendCommand(id, cmd, params), [id, sendCommand]);
@@ -361,7 +380,7 @@ export default function PolargraphPage({ node, sendCommand, drawText, cancelDraw
   if (g.error) notices.push(g.error);
   if (cfg.rl === DEFAULTS.rl && cfg.rr === DEFAULTS.rr) notices.push('The radii are still the factory guess. Measure them (Body, below), everything else depends on them.');
   if (ready && tele.err) notices.push(`The device says: ${tele.err}`);
-  if (ready && tele.guess) notices.push('The device doesn\'t know the time, it is using the last date it remembers.');
+  if (ready && tele.guess) notices.push('The device doesn\'t know the time: it draws the last date it remembers, and ignores its hours.');
   if (ready && deviceToday !== null && deviceToday !== today) notices.push(`The device's date (${isoFromDayNumber(deviceToday)}) is not today's.`);
   if (line.runs.length && line.points.some((p) => !p[2])) notices.push('Part of the line falls in the dead zone and won\'t be drawn (dashed red).');
   if (!g.error && !line.sun) notices.push('The sun doesn\'t rise on this day here, there is nothing to draw.');
@@ -404,10 +423,11 @@ export default function PolargraphPage({ node, sendCommand, drawText, cancelDraw
             <b className={`pg-led ${estop ? 'bad' : mode || 'off'}`} />
             <span>
               {!node.online ? 'Offline' : !known ? 'Old firmware'
-                : `${estop ? '' : `${MODES.find(([m]) => m === mode)?.[1] ?? ''} · `}${describe(tele.st, tele)}`}
+                : `${estop ? '' : `${MODES.find(([m]) => m === mode)?.[1] ?? ''} · `}${describe(tele.st, tele, cfg)}`}
             </span>
             {ready && !tele.kn && !estop && <span className="pg-warn">doesn't know where it is, home it</span>}
-            {ready && (mode === 'live' || mode === 'sim') && <span>{tele.n || 0} lines done</span>}
+            {ready && (mode === 'live' || mode === 'sim') && <span>{tele.n || 0} lines today</span>}
+            {ready && mode === 'sim' && tele.vt > 0 && <span>dry run clock {clock(tele.vt, cfg.tz)}</span>}
             {job && <span>Writing text, {job.reached}/{job.total}</span>}
           </div>
 
@@ -436,8 +456,11 @@ export default function PolargraphPage({ node, sendCommand, drawText, cancelDraw
           </div>
           {simOn && sim.view && (
             <div className="pg-simlog">
-              <span><b>{mmss(sim.view.t)}</b> · {describe(sim.view.st, sim.view)} · {sim.view.n} lines</span>
-              {sim.view.log.map((l) => <span key={`${l.t}${l.text}`} className="dim">{mmss(l.t)} {l.text}</span>)}
+              <span>
+                <b>{isoFromDayNumber(todayNumber(cfg, sim.view.now * 1000))} {clock(sim.view.now, cfg.tz)}</b>
+                {' · '}{describe(sim.view.st, sim.view, cfg)} · {sim.view.n} lines
+              </span>
+              {sim.view.log.map((l) => <span key={`${l.at}${l.text}`} className="dim">{clock(l.at, cfg.tz)} {l.text}</span>)}
             </div>
           )}
 
@@ -451,10 +474,10 @@ export default function PolargraphPage({ node, sendCommand, drawText, cancelDraw
             <div><dt>Sunrise, sunset</dt><dd>{line.sun ? `${clock(line.sun.rise, cfg.tz)}, ${clock(line.sun.set, cfg.tz)}` : '-'}</dd></div>
             <div><dt>Highest</dt><dd>{line.sun ? `${line.sun.maxEl.toFixed(1)}°, ${line.sun.north ? 'north' : 'south'}` : '-'}</dd></div>
             <div><dt>Line</dt><dd>{line.length ? `${(line.length / 1000).toFixed(2)} m, ${line.k.toFixed(2)} mm/°` : '-'}</dd></div>
-            <div title="From the start of one line to the start of the next: homing, travel, pen, drawing and waiting.">
+            <div title="From the start of one line to the start of the next: travel, pen, drawing, going to wait and waiting.">
               <dt>Drawing, whole cycle</dt><dd>{time ? `${mmss(time.draw)}, ${mmss(time.cycle)}` : '-'}</dd>
             </div>
-            <div><dt>In 8 hours</dt><dd>{time && time.cycle ? `≈ ${Math.floor((8 * 3600) / time.cycle)} lines` : '-'}</dd></div>
+            <div><dt>In a day</dt><dd>{time && time.cycle ? `≈ ${Math.floor(openSeconds(cfg) / time.cycle)} lines` : '-'}</dd></div>
           </dl>
         </div>
 
@@ -471,13 +494,25 @@ export default function PolargraphPage({ node, sendCommand, drawText, cancelDraw
             <Slide f={f} k="wait" max={120} show={(v) => (v >= 60 ? `${round(v / 60)} h` : `${v} min`)} />
             <Slide f={f} k="speed" max={20} />
             <Slide f={f} k="travel" max={20} />
+            <Field f={f} k="park" />
+            <Field f={f} k="hours" />
+            {cfg.hours === 1 && (
+              <>
+                <div className="pg-fields">
+                  <Field f={f} k="open" />
+                  <Field f={f} k="close" />
+                </div>
+                <Field f={f} k="late" />
+              </>
+            )}
             <Field f={f} k="rehome" />
+            <Field f={f} k="hold" />
             <Field f={f} k="boot" />
             <Field f={f} k="simx" />
             <p className="dim">
-              Live goes home, to the start of the line, pen down, draws, pen up, waits and starts again. If
-              something interrupts it, it homes and starts that line over. If the power goes while it's in
-              Live, it goes back to Live on its own. An emergency stop doesn't.
+              Live goes home, to the start of the line, pen down, draws, pen up, goes where it waits and starts
+              again. Out of hours it stays up at home. If something interrupts it, it homes and starts that line
+              over. If the power goes while it's in Live, it goes back to Live on its own. An emergency stop doesn't.
             </p>
           </Panel>
 
@@ -534,7 +569,10 @@ export default function PolargraphPage({ node, sendCommand, drawText, cancelDraw
               <Hold l={-1} r={-1} onJog={jog} disabled={!testing}>both ↓</Hold>
               <Hold l={0} r={-1} onJog={jog} disabled={!testing}>R unwind ↓</Hold>
             </div>
-            <p className="dim">Left and right as seen from the front. If the wrong one moves, or the wrong way, fix it in Motors.</p>
+            <p className="dim">
+              Seen from the front, unwinding turns the left spool clockwise and the right one counter-clockwise.
+              If the wrong motor moves, or the wrong way, fix it in Motors.
+            </p>
 
             <h4>Gondola</h4>
             <div className="pg-row">
@@ -601,7 +639,7 @@ export default function PolargraphPage({ node, sendCommand, drawText, cancelDraw
             <div className="pg-row">
               <label className="pg-inline">or: at home, the cord ties are
                 <input type="text" inputMode="decimal" value={drop} onChange={(e) => setDrop(e.target.value)} placeholder="mm" style={{ width: 60 }} />
-                mm below the motors
+                mm below the motor axes
               </label>
               <button className="jog-btn" disabled={!(Number(drop) > 0)}
                 onClick={() => {
@@ -626,7 +664,7 @@ export default function PolargraphPage({ node, sendCommand, drawText, cancelDraw
               <Field f={f} k="rate" />
               <Field f={f} k="jog" />
               <Field f={f} k="acc" />
-              <Field f={f} k="hold" />
+              <span />
               <Field f={f} k="dirl" />
               <Field f={f} k="dirr" />
             </div>

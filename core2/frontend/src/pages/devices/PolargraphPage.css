@@ -192,6 +192,7 @@
 .pg-field > span { flex: 1; min-width: 0; }
 .pg-field em { font-style: normal; min-width: 26px; font-size: 11px; color: #6b7280; }
 .pg-field input { width: 68px; text-align: right; font-variant-numeric: tabular-nums; }
+.pg-field input[type='time'] { width: 92px; }
 .pg-field.pending input, .pg-field.pending select { border-color: #f59e0b; }
 .pg-field.bad input { border-color: #ef4444; color: #fca5a5; }
 .pg-field.bad em { color: #fca5a5; }
