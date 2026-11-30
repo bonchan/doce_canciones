@@ -37,7 +37,8 @@ float releaseMm = 0;  // what the switches needed to let go, measured when homin
 
 void geoUpdate() {
   geo.ok = false;
-  geo.clr = fmaxf(cfg.clr, releaseMm > 0 ? releaseMm + 3.0f : 0.0f);
+  // in steps of 5 mm: each homing measures the switches a bit different, and the line can't change size for that
+  geo.clr = fmaxf(cfg.clr, releaseMm > 0 ? ceilf((releaseMm + 3) / 5) * 5 : 0.0f);
   geo.De = cfg.D - cfg.w;
   if (geo.De < 10) return;
   geo.x0 = (cfg.rl * cfg.rl - cfg.rr * cfg.rr + geo.De * geo.De) / (2 * geo.De);

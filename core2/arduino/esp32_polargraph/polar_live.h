@@ -52,7 +52,9 @@ const int MAX_FAILURES = 3;
 int64_t waitUntil = 0;     // ST_WAIT, ST_CLOCK
 int64_t waitStart = 0;
 bool waitLine = false;     // waiting between lines (not because something isn't right)
-float lineK = 0;           // mm per degree of the line being drawn
+float lineK = 0;           // mm per degree of the last line planned
+uint32_t lineVersion = 0;  // and the settings and clearance it was planned with
+float lineClr = 0;
 uint32_t cfgVersion = 0;   // goes up with every change of settings
 
 volatile bool modeDirty = false;  // save it (the network task does)
@@ -182,6 +184,8 @@ bool planSun() {
   SunDay d = sunDay(day);
   if (!d.up) return false;
   lineK = sunScale(day, cfgVersion);
+  lineVersion = cfgVersion;
+  lineClr = geo.clr;
   for (int i = 0; i <= PATH_SUN; i++) {
     float az, el, x, y;
     sunPoint(d, i, PATH_SUN, az, el);

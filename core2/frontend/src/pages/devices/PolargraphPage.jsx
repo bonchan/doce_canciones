@@ -26,12 +26,12 @@ import './PolargraphPage.css';
 //   es (emergency stop),
 //   kn (it knows where it is), x, y, pen, lend/rend (endstops), pr (0..1 of the line), n (lines today),
 //   wait (s), ot (overtime, see START), rs (done with a line, going to where it waits), pv (PROTOCOL), err, dl/dr (mm off found at the last homing), rel (mm the switches need to let go),
-//   k (mm per degree), t (its clock), guess (that clock is a guess), vt (the dry run's own clock), busy,
+//   k (mm per degree), ks (k is from the settings it has now), t (its clock), guess (that clock is a guess), vt (the dry run's own clock), busy,
 //   qlen/qclr/qacc (text).
 //
 // "Simulation" is only this page: it moves nothing, not even in the device.
 
-const PROTOCOL = 2; // same number in esp32_polargraph.ino
+const PROTOCOL = 3; // same number in esp32_polargraph.ino
 const JOG_EVERY_MS = 250; // the device stops a jog that isn't repeated for 600 ms
 const MODES = [
   ['stop', 'Stop', 'Finish now: pen up, motors still'],
@@ -545,8 +545,12 @@ export default function PolargraphPage({ node, sendCommand, drawText, cancelDraw
   if (ready && deviceToday !== null && deviceToday !== today) notices.push(`The device's date (${isoFromDayNumber(deviceToday)}) is not today's.`);
   if (line.runs.length && line.points.some((p) => !p[2])) notices.push('Part of the line falls in the dead zone and won\'t be drawn (dashed red).');
   if (!g.error && !line.sun) notices.push('The sun doesn\'t rise on this day here, there is nothing to draw.');
-  if (ready && mode === 'live' && tele.k > 0 && !pendingCount && !simOn && line.k > 0 && Math.abs(tele.k - line.k) > 0.02 * line.k) {
-    notices.push(`The device is drawing at ${tele.k} mm/°, this page expected ${line.k.toFixed(2)}: it started the line before a setting changed, or firmware and page don't match.`);
+  // Only while it's on a line: before that, k is still the one of the line before.
+  const onLine = ready && mode === 'live' && ['travel', 'pendown', 'draw', 'penup'].includes(tele.st);
+  if (onLine && tele.k > 0 && !pendingCount && !simOn && line.k > 0 && Math.abs(tele.k - line.k) > 0.02 * line.k) {
+    notices.push(tele.ks
+      ? `With the same settings the device gets ${tele.k} mm/° and this page ${line.k.toFixed(2)}: firmware and page don't match, what you see here isn't exactly what it draws.`
+      : `It started this line with the settings from before (${tele.k} mm/°). The next one will have the new ones (${line.k.toFixed(2)} mm/°).`);
   }
 
   return (

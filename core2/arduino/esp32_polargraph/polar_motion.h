@@ -492,7 +492,7 @@ Tick homeTick() {
   bool endR = homeR.phase == H_OK || homeR.phase == H_FAIL;
   if (!endL || !endR) return T_RUN;
   if (homeL.phase == H_FAIL || homeR.phase == H_FAIL) return T_HIT;
-  if (!dry) releaseMm = fmaxf(homeL.letGo, homeR.letGo);
+  if (!dry) releaseMm = roundf(fmaxf(homeL.letGo, homeR.letGo) * 10) / 10;  // as it's published
   known = true;
   geoUpdate();
   return T_DONE;

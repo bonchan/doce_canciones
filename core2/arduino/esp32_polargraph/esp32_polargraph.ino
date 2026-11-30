@@ -38,7 +38,8 @@ const char *ZONE = "entrance";
 //       pr (0..1 of the line), n (lines today), wait (s to the next line, to open, or whatever it's
 //       waiting for), ot (working out of hours because of START), rs (done with a line, going to where it
 //       waits), pv (PROTOCOL), err, dl, dr (mm off at
-//       the last homing), rel (mm the switches needed to let go), k (mm per degree), busy, t (its clock, 0
+//       the last homing), rel (mm the switches needed to let go), k (mm per degree), ks (k is from
+//       the settings it has now), busy, t (its clock, 0
 //       if it doesn't know), guess, vt (the dry run's clock), qlen, qclr, qacc (points, see drawing.py),
 //       temp, wifi_rssi, millis
 //   .../cmd/
@@ -65,7 +66,7 @@ const char *ZONE = "entrance";
 
 // Goes up when commands, telemetry or settings change: the page compares it with its own and says which
 // one is old. Same number in PolargraphPage.jsx.
-const int PROTOCOL = 2;
+const int PROTOCOL = 3;
 
 const int SERVO_PIN = 13;
 const int ESTOP_PIN = 4;
@@ -190,6 +191,7 @@ void publishState() {
   doc["dr"] = tenth(driftR);
   doc["rel"] = tenth(releaseMm);
   doc["k"] = roundf(lineK * 100) / 100;
+  doc["ks"] = lineVersion == cfgVersion && lineClr == geo.clr ? 1 : 0;
   doc["busy"] = moving() ? 1 : 0;
   doc["t"] = clockOk() ? (long)time(nullptr) : 0L;
   doc["guess"] = clockGuess ? 1 : 0;

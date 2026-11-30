@@ -120,12 +120,12 @@ float fitDay(const SunDay &d, float k) {
 }
 
 // mm per degree for that day's line. Takes about half a second for the whole year, so it's only worked
-// out again when the day or a setting changes.
+// out again when the day, a setting or the clearance (homing can change it) does.
 float sunScale(long day, uint32_t version) {
   static long lastDay = -1;
   static uint32_t lastVersion = 0xFFFFFFFF;
-  static float lastK = 0;
-  if (lastVersion == version && (cfg.fit < 0.5f || lastDay == day)) return lastK;
+  static float lastK = 0, lastClr = -1;
+  if (lastVersion == version && lastClr == geo.clr && (cfg.fit < 0.5f || lastDay == day)) return lastK;
   float k = 60;
   if (cfg.fit > 0.5f) {
     k = fitDay(sunDay(day), k);
@@ -137,6 +137,7 @@ float sunScale(long day, uint32_t version) {
   }
   lastDay = day;
   lastVersion = version;
+  lastClr = geo.clr;
   lastK = k * cfg.scale;
   return lastK;
 }

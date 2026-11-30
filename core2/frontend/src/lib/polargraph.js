@@ -111,7 +111,7 @@ export function geometry(cfg, releaseMm = 0) {
     y0,
     rl: cfg.rl,
     rr: cfg.rr,
-    clr: Math.max(cfg.clr, releaseMm > 0 ? releaseMm + 3 : 0),
+    clr: Math.max(cfg.clr, releaseMm > 0 ? Math.ceil((releaseMm + 3) / 5) * 5 : 0),
     xmin,
     xmax,
     ymax: cfg.bottom,
