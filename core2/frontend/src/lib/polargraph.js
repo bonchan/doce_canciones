@@ -77,7 +77,7 @@ export const PARAMS = {
   rehome: { label: 'Re-home every', unit: 'lines', min: 0, max: 100, step: 1, def: 1, help: 'Touch the endstops again so lost steps never add up. 0 = only when starting.' },
   simx: { label: 'Dry run speed', unit: '×', min: 1, max: 300, step: 1, def: 30, help: 'How fast the clock runs in the device dry run.' },
   boot: { label: 'When powered on', def: 1, options: [[1, 'home (touch the endstops)'], [0, 'stay still']] },
-  hold: { label: 'Motors when still', def: 1, options: [[1, 'hold (stay powered)'], [2, 'hold, release outside hours'], [0, 'release']] },
+  keep: { label: 'Motors when still', def: 0, options: [[0, 'off (no current, no heat)'], [1, 'powered, holding']], help: 'Off: half a second after it stops they get no current. They come back by themselves to move.' },
 };
 
 export const DEFAULTS = Object.fromEntries(Object.entries(PARAMS).map(([k, p]) => [k, p.def]));

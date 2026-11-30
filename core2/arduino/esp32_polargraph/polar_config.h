@@ -39,7 +39,7 @@ struct Config {
   float open, close;
   float late;         // a line half done at closing time: 0 finish it, 1 leave it there
   float rehome, simx, boot;
-  float hold;         // motors when still: 0 release, 1 hold, 2 hold but release out of hours
+  float keep;         // motors when still: 0 no current, so they don't heat, 1 powered, holding
 };
 
 Config cfg;
@@ -91,7 +91,7 @@ const Param PARAMS[] = {
   {"rehome", &Config::rehome, 0, 100, 1, false},
   {"simx", &Config::simx, 1, 300, 30, false},
   {"boot", &Config::boot, 0, 1, 1, false},
-  {"hold", &Config::hold, 0, 2, 1, false},
+  {"keep", &Config::keep, 0, 1, 0, false},
 };
 const int NPARAMS = sizeof(PARAMS) / sizeof(PARAMS[0]);
 

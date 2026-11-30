@@ -58,7 +58,7 @@ struct Axis {
   bool isLeft;
   volatile long u = 0;
   volatile bool pressed = false;
-  bool powered = false;
+  volatile bool powered = false;  // its coils have current
   uint8_t phase = 0;
   bool raw = false;
   int64_t rawAt = 0;
@@ -83,8 +83,16 @@ struct Axis {
     powered = true;
   }
 
+  // Gives the coils current again, where they were. true: they had none.
+  bool wake() {
+    if (powered) return false;
+    coils();
+    return true;
+  }
+
+  // No current: it doesn't heat. It keeps knowing where it is, and wakes up by itself to move.
   void release() {
-    if (dry || !powered) return;
+    if (!powered) return;
     for (int i = 0; i < 4; i++) digitalWrite(in[i], LOW);
     powered = false;
   }
@@ -342,6 +350,20 @@ void followStart(float vmax) {
 void followStop() {
   fo.active = false;
   seg.n = 0;
+}
+
+// Somewhere else, without stopping first. If that's a sharp turn it brakes along the stretch it's on (a few
+// mm, what it needs at the speed it has) and turns there.
+void followTurn(float x, float y) {
+  ringLen = 0;
+  ringPush(x, y);
+  if (fo.lifting || fo.len == 0) return;  // it hasn't left yet
+  float left = fmaxf(0, fo.len - fo.s);
+  float v2 = fminf(fo.vmax * fo.vmax, V0 * V0 + 2 * cfg.acc * fminf(fo.done, left + fo.ahead));
+  fo.len = fo.s + fminf(left, fmaxf(0, (v2 - V0 * V0) / (2 * cfg.acc)));
+  fo.x1 = fo.x0 + fo.dx * fo.len;
+  fo.y1 = fo.y0 + fo.dy * fo.len;
+  fo.ahead = followAhead(fo.x1, fo.y1, fo.dx, fo.dy);
 }
 
 Tick followTick() {

@@ -356,9 +356,13 @@ void rest() {
   setState(ST_PARK);
 }
 
+// At home, but an endstop isn't pressed any more: without current, that cord slipped.
+bool slipped() { return known && ((axisL.u == 0 && !axisL.pressed) || (axisR.u == 0 && !axisR.pressed)); }
+
 // The next line, or what has to be done before it.
 void liveNext() {
   resting = false;
+  if (slipped()) needHome = true;
   if (!geo.ok) {
     say("the radii and the motor distance don't make sense together");
     waitFor(10);
@@ -651,6 +655,34 @@ bool moving() {
   return state == ST_HOME || state == ST_TRAVEL || state == ST_PENDOWN || state == ST_DRAW || state == ST_PENUP || state == ST_PARK || state == ST_MOVE || state == ST_JOG || state == ST_FEED;
 }
 
+// ── current in the coils ──────────────────────────────────────────────────
+// Only while something moves: as soon as it's still (a line done, home, the end of a move, stopped...) the
+// motors are left without it, so they don't heat. Before moving again both get it back and have a moment
+// to take their place. Call it before liveTick(), which has to wait while this says false.
+const int64_t COILS_OFF_US = 500000;  // since it stopped, for the gondola to settle
+const int64_t COILS_ON_US = 20000;
+
+bool coilsTick() {
+  static int64_t stillAt = 0, readyAt = 0;
+  int64_t t = esp_timer_get_time();
+  if (moving() && !dry) {
+    stillAt = t;
+    bool onlyPen = state == ST_PENDOWN || state == ST_PENUP;  // they stay as they are
+    if (!onlyPen) {
+      bool l = axisL.wake(), r = axisR.wake();
+      if (l || r) {
+        readyAt = t + COILS_ON_US;
+        telDirty = true;
+      }
+    }
+  } else if (cfg.keep < 0.5f && t - stillAt > COILS_OFF_US && (axisL.powered || axisR.powered)) {
+    axisL.release();
+    axisR.release();
+    telDirty = true;
+  }
+  return t >= readyAt;
+}
+
 // ── commands ──────────────────────────────────────────────────────────────
 // They arrive in the network task and are carried out here, in order. The emergency stop doesn't wait in
 // this line: see estopAsked in the .ino.
@@ -663,6 +695,8 @@ struct Cmd {
 };
 
 const int MOVE_REL = 1;   // Cmd.i of OP_MOVE
+float moveX, moveY;       // ST_MOVE: where it's going
+bool moveAbs = false;     // and if that's a place it was told (MOVE_ABS)
 uint32_t pointsTaken = 0; // points accepted since boot (see drawing.py)
 
 // Just under the line between the motors: above it the cords would be the same as below.
@@ -835,7 +869,9 @@ void handleCmd(const Cmd &c) {
     }
 
     case OP_MOVE: {
-      if (!byHand(true)) break;
+      // told another place on its way to one: it goes there instead
+      bool turn = state == ST_MOVE && c.i != MOVE_REL;
+      if (!turn && !byHand(true)) break;
       float x = c.a, y = c.b;
       if (c.i == MOVE_REL) {
         // only the dead zone stops it: that's how the bottom and the sides are found
@@ -848,8 +884,13 @@ void handleCmd(const Cmd &c) {
         y = fminf(y, cfg.bottom);
       }
       y = fmaxf(y, topY());
-      goTo(x, y, cfg.travel);
+      moveX = x;
+      moveY = y;
+      moveAbs = c.i != MOVE_REL;
+      if (turn) followTurn(x, y);
+      else goTo(x, y, cfg.travel);
       setState(ST_MOVE);
+      telDirty = true;
       break;
     }
 

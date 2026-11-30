@@ -41,7 +41,8 @@ const char *ZONE = "entrance";
 //       the last homing), rel (mm the switches needed to let go), k (mm per degree), ks (k is from
 //       the settings it has now), busy, t (its clock, 0
 //       if it doesn't know), guess, vt (the dry run's clock), qlen, qclr, qacc (points, see drawing.py),
-//       temp, wifi_rssi, millis
+//       gx, gy (where a MOVE_ABS is going, null when it's there), mo (current in the motors), temp,
+//       wifi_rssi, millis
 //   .../cmd/
 //       MODE {m: stop|test|sim|live}
 //       START                 in live: now, without waiting (even out of hours). {on: false}: the hours again
@@ -52,9 +53,10 @@ const char *ZONE = "entrance";
 //     only in test:
 //       HOME                  touch the endstops
 //       ZERO                  "both cords are at their radius right now", without touching anything
-//       OFF                   motors without power
+//       OFF                   motors without current, and forgets where it is
 //       JOG {l, r}            1 winds, -1 lets out, 0 still. Stops if it isn't repeated within 0.6 s
-//       MOVE_ABS {x, y}, MOVE_REL {x, y}
+//       MOVE_ABS {x, y}       another one on the way changes where it's going
+//       MOVE_REL {x, y}
 //       PEN {down: bool} or {pos: 0..180}
 //       FEED {side: l|r, mm}  that much cord out (+) or in (-)
 //       DRAW {what: sun|frame|square|cross, size, pen: bool}
@@ -66,7 +68,7 @@ const char *ZONE = "entrance";
 
 // Goes up when commands, telemetry or settings change: the page compares it with its own and says which
 // one is old. Same number in PolargraphPage.jsx.
-const int PROTOCOL = 3;
+const int PROTOCOL = 4;
 
 const int SERVO_PIN = 13;
 const int ESTOP_PIN = 4;
@@ -175,6 +177,14 @@ void publishState() {
     doc["x"] = nullptr;
     doc["y"] = nullptr;
   }
+  if (state == ST_MOVE && moveAbs) {
+    doc["gx"] = tenth(moveX);
+    doc["gy"] = tenth(moveY);
+  } else {
+    doc["gx"] = nullptr;
+    doc["gy"] = nullptr;
+  }
+  doc["mo"] = axisL.powered || axisR.powered ? 1 : 0;
   doc["pen"] = penDown ? 1 : 0;
   doc["lend"] = (bool)axisL.pressed;
   doc["rend"] = (bool)axisR.pressed;
@@ -341,15 +351,7 @@ void loop() {
     if (mode == MODE_TEST && !estop) startHome();
   }
 
-  liveTick();
-
-  static int64_t stillSince = 0;
-  if (moving()) stillSince = esp_timer_get_time();
-  bool letGo = cfg.hold < 0.5f || (cfg.hold > 1.5f && state == ST_CLOSED);
-  if (letGo && esp_timer_get_time() - stillSince > 2000000) {
-    axisL.release();
-    axisR.release();
-  }
+  if (coilsTick()) liveTick();
 
   if (!moving()) delay(1);  // nothing to step: let the core rest
 }

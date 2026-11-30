@@ -27,11 +27,11 @@ import './PolargraphPage.css';
 //   kn (it knows where it is), x, y, pen, lend/rend (endstops), pr (0..1 of the line), n (lines today),
 //   wait (s), ot (overtime, see START), rs (done with a line, going to where it waits), pv (PROTOCOL), err, dl/dr (mm off found at the last homing), rel (mm the switches need to let go),
 //   k (mm per degree), ks (k is from the settings it has now), t (its clock), guess (that clock is a guess), vt (the dry run's own clock), busy,
-//   qlen/qclr/qacc (text).
+//   gx/gy (where it was sent with MOVE_ABS, null when it's there), mo (current in the motors), qlen/qclr/qacc (text).
 //
 // "Simulation" is only this page: it moves nothing, not even in the device.
 
-const PROTOCOL = 3; // same number in esp32_polargraph.ino
+const PROTOCOL = 4; // same number in esp32_polargraph.ino
 const JOG_EVERY_MS = 250; // the device stops a jog that isn't repeated for 600 ms
 const MODES = [
   ['stop', 'Stop', 'Finish now: pen up, motors still'],
@@ -90,7 +90,8 @@ function status({ mode, estop, tele, cfg, g, line, time, outside }) {
       stop: outside
         ? `Outside working hours: Live will home and wait until ${hhmm(cfg.open)}. To test now, uncheck Working hours.`
         : 'Press Live to draw today\'s line, or Test to move it by hand.',
-      test: tele.st === 'idle' ? (tele.kn ? 'Ready to move by hand.' : 'It doesn\'t know where it is. Press Home, in the Test panel.') : '',
+      test: tele.st === 'idle' ? (tele.kn ? 'Ready to move by hand.' : 'It doesn\'t know where it is. Press Home, in the Test panel.')
+        : tele.st === 'move' ? 'Click somewhere else to send it there instead.' : '',
     }[mode] || '';
     return { title: tele.st === 'idle' ? (mode === 'test' ? 'Ready' : 'Stopped') : describe(tele.st, tele, cfg), next };
   }
@@ -474,8 +475,18 @@ export default function PolargraphPage({ node, sendCommand, drawText, cancelDraw
 
   // ── what to show ──
   const hasPos = node.online && typeof tele.x === 'number' && typeof tele.y === 'number';
-  const [target, setTarget] = useState(null);
-  const arrived = target && hasPos && Math.hypot(tele.x - target.x, tele.y - target.y) < 3;
+  // The dot: where it's going, told by the device, so it's gone when it arrives (or stops). `picked` is the
+  // click, shown until the device answers, or for 2 s if it doesn't.
+  const gx = ready && tele.st === 'move' && typeof tele.gx === 'number' ? tele.gx : null;
+  const gy = ready && tele.st === 'move' && typeof tele.gy === 'number' ? tele.gy : null;
+  const [picked, setPicked] = useState(null);
+  useEffect(() => {
+    if (!picked) return undefined;
+    const answered = gx !== null && Math.hypot(gx - picked.x, gy - picked.y) < 0.5;
+    const t = setTimeout(() => setPicked(null), answered ? 0 : 2000);
+    return () => clearTimeout(t);
+  }, [picked, gx, gy]);
+  const target = useMemo(() => picked || (gx === null ? null : { x: gx, y: gy }), [picked, gx, gy]);
   const progress = ready && (mode === 'live' || mode === 'sim') && ['draw', 'penup'].includes(tele.st) ? tele.pr || 0 : 0;
   const scene = useMemo(() => ({
     cfg,
@@ -485,13 +496,13 @@ export default function PolargraphPage({ node, sendCommand, drawText, cancelDraw
     progress,
     pos: hasPos && known ? { x: tele.x, y: tele.y, pen: !!tele.pen, virtual: mode === 'sim' } : null,
     endstops: [node.online && !!tele.lend, node.online && !!tele.rend],
-    target: arrived ? null : target,
+    target,
     job,
-  }), [cfg, g, line, progress, hasPos, known, tele.x, tele.y, tele.pen, mode, node.online, tele.lend, tele.rend, arrived, target, job]);
+  }), [cfg, g, line, progress, hasPos, known, tele.x, tele.y, tele.pen, mode, node.online, tele.lend, tele.rend, target, job]);
 
   const pick = ({ x, y }) => {
     if (!reachable(g, x, y)) return;
-    setTarget({ x, y });
+    setPicked({ x, y });
     send('MOVE_ABS', { x: round(x), y: round(y) });
   };
 
@@ -505,7 +516,7 @@ export default function PolargraphPage({ node, sendCommand, drawText, cancelDraw
   const [feed, setFeed] = useState({ side: 'l', mm: 300, measured: '' });
 
   const move = (dx, dy) => {
-    setTarget(null);
+    setPicked(null);
     send('MOVE_REL', { x: dx * step, y: dy * step });
   };
   const draw = (what) => send('DRAW', { what, size: Number(size) || 200, pen: withPen });
@@ -600,7 +611,7 @@ export default function PolargraphPage({ node, sendCommand, drawText, cancelDraw
           )}
 
           <PolargraphStage scene={scene} simRef={sim.ref} simOn={simOn} drawRef={drawRef}
-            pickable={still && !!tele.kn && !simOn} onPick={pick} />
+            pickable={(still || (testing && tele.st === 'move')) && !!tele.kn && !simOn} onPick={pick} />
 
           <div className="pg-sim">
             <button className={`jog-btn${simOn ? ' active' : ''}`} onClick={() => { setSimOn(!simOn); setPlaying(true); }}
@@ -636,6 +647,9 @@ export default function PolargraphPage({ node, sendCommand, drawText, cancelDraw
             <div><dt>Position</dt><dd>{hasPos && known ? `${tele.x.toFixed(1)}, ${tele.y.toFixed(1)}` : '-'}</dd></div>
             <div><dt>Cords</dt><dd>{cords && known ? `${cords[0].toFixed(0)} / ${cords[1].toFixed(0)} mm` : '-'}</dd></div>
             <div><dt>Pen</dt><dd>{ready ? (tele.pen ? 'down' : 'up') : '-'}</dd></div>
+            <div title="When it's still they get no current, so they don't heat. They come back by themselves to move.">
+              <dt>Motors</dt><dd>{ready && typeof tele.mo === 'number' ? (tele.mo ? 'powered' : 'off, no current') : '-'}</dd>
+            </div>
             <div title="How far off each motor was when it last touched its endstop: steps lost since the time before.">
               <dt>Lost at last homing</dt><dd>{ready && typeof tele.dl === 'number' ? `${tele.dl} / ${tele.dr} mm` : '-'}</dd>
             </div>
@@ -664,7 +678,7 @@ export default function PolargraphPage({ node, sendCommand, drawText, cancelDraw
             <Slide f={f} k="travel" max={20} />
             <Field f={f} k="park" />
             <Field f={f} k="rehome" />
-            <Field f={f} k="hold" />
+            <Field f={f} k="keep" />
             <Field f={f} k="boot" />
             <Field f={f} k="simx" />
             <p className="dim">
@@ -726,7 +740,7 @@ export default function PolargraphPage({ node, sendCommand, drawText, cancelDraw
                 It's at home now
               </button>
               <button className="jog-btn halt-btn" disabled={!testing} onClick={() => { send('HALT'); if (job) cancelDrawing(id); }}>Halt</button>
-              <button className="jog-btn" disabled={!(still || estop)} onClick={() => send('OFF')} title="Cuts the power to the motors, to move it by hand. It has to be homed after.">Motors off</button>
+              <button className="jog-btn" disabled={!(still || estop)} onClick={() => send('OFF')} title="To move it by hand: no current, and it forgets where it is. It has to be homed after.">Motors off</button>
             </div>
 
             <h4>Motors, while held</h4>
