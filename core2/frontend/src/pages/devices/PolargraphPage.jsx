@@ -27,11 +27,12 @@ import './PolargraphPage.css';
 //   kn (it knows where it is), x, y, pen, lend/rend (endstops), pr (0..1 of the line), n (lines today),
 //   wait (s), ot (overtime, see START), rs (done with a line, going to where it waits), pv (PROTOCOL), err, dl/dr (mm off found at the last homing), rel (mm the switches need to let go),
 //   k (mm per degree), ks (k is from the settings it has now), t (its clock), guess (that clock is a guess), vt (the dry run's own clock), busy,
+//   rst (why it started), was (what it was doing before that), rb (restarts since it was powered on),
 //   gx/gy (where it was sent with MOVE_ABS, null when it's there), mo (current in the motors), qlen/qclr/qacc (text).
 //
 // "Simulation" is only this page: it moves nothing, not even in the device.
 
-const PROTOCOL = 4; // same number in esp32_polargraph.ino
+const PROTOCOL = 5; // same number in esp32_polargraph.ino
 const JOG_EVERY_MS = 250; // the device stops a jog that isn't repeated for 600 ms
 const MODES = [
   ['stop', 'Stop', 'Finish now: pen up, motors still'],
@@ -57,6 +58,18 @@ const inHours = (s) => {
   return m < 60 ? `${m} min` : `${Math.floor(m / 60)} h ${String(m % 60).padStart(2, '0')} min`;
 };
 const clock = (t, tz) => new Date((t + tz * 3600) * 1000).toISOString().slice(11, 16);
+
+// Restarts nobody asked for, and what it was doing (tele.was, tele.st) in the middle of a sentence.
+const RESTARTS = {
+  brownout: 'its power dropped (brownout). The supply doesn\'t give what it, the motors or the pen ask for',
+  crash: 'its firmware crashed',
+  watchdog: 'its firmware hung',
+};
+const DOING = {
+  idle: 'still', home: 'homing', travel: 'going to the start of the line', pendown: 'lowering the pen', draw: 'drawing',
+  penup: 'lifting the pen', park: 'going to where it waits', wait: 'waiting', start: 'counting down', closed: 'waiting to open',
+  clock: 'waiting to know the date', move: 'moving', jog: 'jogging', feed: 'feeding cord', estop: 'in emergency stop',
+};
 
 // What the machine is doing, in words. Works for the device's telemetry and for the simulation.
 function describe(st, { pr = 0, wait = 0 }, cfg) {
@@ -542,7 +555,8 @@ export default function PolargraphPage({ node, sendCommand, drawText, cancelDraw
           : `Now it's ${clock(moment, cfg.tz)}, inside: stops in ${inHours(secondsToClose(cfg, moment))}.`;
 
   const info = status({ mode, estop, tele, cfg, g, line: lineFor(today), time, outside });
-  const offline = !node.online ? 'Offline' : !known ? 'Old firmware' : '';
+  const lastSaid = DOING[tele.st] ? `Offline. The last thing it said: ${DOING[tele.st]}` : 'Offline';
+  const offline = !node.online ? lastSaid : !known ? 'Old firmware' : '';
 
   // ── things worth telling ──
   const notices = [];
@@ -552,6 +566,9 @@ export default function PolargraphPage({ node, sendCommand, drawText, cancelDraw
   if (g.error) notices.push(g.error);
   if (cfg.rl === DEFAULTS.rl && cfg.rr === DEFAULTS.rr) notices.push('The radii are still the factory guess. Measure them (Body, below), everything else depends on them.');
   if (ready && tele.err) notices.push(`The device says: ${tele.err}`);
+  if (ready && RESTARTS[tele.rst]) {
+    notices.push(`It restarted by itself${DOING[tele.was] ? ` while ${DOING[tele.was]}` : ''}: ${RESTARTS[tele.rst]}.${tele.rb > 1 ? ` ${tele.rb} restarts since it was powered on.` : ''}`);
+  }
   if (ready && tele.guess) notices.push('The device doesn\'t know the time: it draws the last date it remembers, and ignores its hours.');
   if (ready && deviceToday !== null && deviceToday !== today) notices.push(`The device's date (${isoFromDayNumber(deviceToday)}) is not today's.`);
   if (line.runs.length && line.points.some((p) => !p[2])) notices.push('Part of the line falls in the dead zone and won\'t be drawn (dashed red).');
@@ -649,6 +666,9 @@ export default function PolargraphPage({ node, sendCommand, drawText, cancelDraw
             <div><dt>Pen</dt><dd>{ready ? (tele.pen ? 'down' : 'up') : '-'}</dd></div>
             <div title="When it's still they get no current, so they don't heat. They come back by themselves to move.">
               <dt>Motors</dt><dd>{ready && typeof tele.mo === 'number' ? (tele.mo ? 'powered' : 'off, no current') : '-'}</dd>
+            </div>
+            <div title="Since it started. If it goes back to 1 min on its own, it's losing power or restarting.">
+              <dt>On for</dt><dd>{ready && tele.millis ? inHours(tele.millis / 1000) : '-'}</dd>
             </div>
             <div title="How far off each motor was when it last touched its endstop: steps lost since the time before.">
               <dt>Lost at last homing</dt><dd>{ready && typeof tele.dl === 'number' ? `${tele.dl} / ${tele.dr} mm` : '-'}</dd>

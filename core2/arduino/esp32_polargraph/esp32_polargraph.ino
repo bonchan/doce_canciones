@@ -41,8 +41,9 @@ const char *ZONE = "entrance";
 //       the last homing), rel (mm the switches needed to let go), k (mm per degree), ks (k is from
 //       the settings it has now), busy, t (its clock, 0
 //       if it doesn't know), guess, vt (the dry run's clock), qlen, qclr, qacc (points, see drawing.py),
-//       gx, gy (where a MOVE_ABS is going, null when it's there), mo (current in the motors), temp,
-//       wifi_rssi, millis
+//       gx, gy (where a MOVE_ABS is going, null when it's there), mo (current in the motors), rst (why
+//       it started, see startReason), was (what it was doing before), rb (restarts since it was powered
+//       on), temp, wifi_rssi, millis
 //   .../cmd/
 //       MODE {m: stop|test|sim|live}
 //       START                 in live: now, without waiting (even out of hours). {on: false}: the hours again
@@ -63,12 +64,13 @@ const char *ZONE = "entrance";
 //       SET_BOTTOM            the bottom is where the pen is now
 //       QUEUE_ADD {points: [[x, y], ...]}   text, from the backend
 
+#include <esp_system.h>
 #include "../device_base.h"
 #include "polar_live.h"
 
 // Goes up when commands, telemetry or settings change: the page compares it with its own and says which
 // one is old. Same number in PolargraphPage.jsx.
-const int PROTOCOL = 4;
+const int PROTOCOL = 5;
 
 const int SERVO_PIN = 13;
 const int ESTOP_PIN = 4;
@@ -76,6 +78,39 @@ const int ESTOP_PIN = 4;
 const uint32_t TELEMETRY_MS = 1000;
 const uint32_t TELEMETRY_MOVING_MS = 500;
 const uint32_t CONFIG_MIN_MS = 400;   // settings are published and saved once they've been still this long
+
+// ── why it started ──────────────────────────────────────────────────────
+// A restart nobody asked for looks like this from outside: the pen goes up, the motors lose their current
+// and it goes offline. This is to know that it happened, why, and what it was doing. It's kept in the RTC
+// memory, that survives a restart but not a power cut.
+const uint32_t RTC_MAGIC = 0x504F4C41;
+RTC_NOINIT_ATTR uint32_t rtcMagic;
+RTC_NOINIT_ATTR uint32_t rtcDoing;     // a State
+RTC_NOINIT_ATTR uint32_t rtcRestarts;
+const char *startWhy = "power";
+const char *startWas = "";
+
+void startReason() {
+  esp_reset_reason_t why = esp_reset_reason();
+  switch (why) {
+    case ESP_RST_POWERON: startWhy = "power"; break;       // switched on, the EN button, or just flashed
+    case ESP_RST_BROWNOUT: startWhy = "brownout"; break;   // the 3.3 V dropped
+    case ESP_RST_PANIC: startWhy = "crash"; break;
+    case ESP_RST_INT_WDT:
+    case ESP_RST_TASK_WDT:
+    case ESP_RST_WDT: startWhy = "watchdog"; break;
+    default: startWhy = "other"; break;
+  }
+  if (why == ESP_RST_POWERON || rtcMagic != RTC_MAGIC || rtcDoing > ST_ESTOP) {
+    rtcRestarts = why == ESP_RST_POWERON ? 0 : 1;
+  } else {
+    rtcRestarts++;
+    startWas = STATE_NAMES[rtcDoing];
+  }
+  rtcMagic = RTC_MAGIC;
+  rtcDoing = ST_IDLE;
+  Serial.printf("started: %s, it was: %s, restarts: %u\n", startWhy, startWas, (unsigned)rtcRestarts);
+}
 
 QueueHandle_t commands;
 volatile bool estopAsked = false;
@@ -209,6 +244,9 @@ void publishState() {
   doc["qlen"] = (int)ringLen;
   doc["qclr"] = ringClears;
   doc["qacc"] = pointsTaken;
+  doc["rst"] = startWhy;
+  doc["was"] = startWas;
+  doc["rb"] = rtcRestarts;
   doc["temp"] = (int)temperatureRead();
   doc["wifi_rssi"] = WiFi.RSSI();
   doc["millis"] = millis();
@@ -288,6 +326,7 @@ void netTask(void *) {
 // ── core 1: movement ────────────────────────────────────────────────────
 void setup() {
   Serial.begin(115200);
+  startReason();
   configLoad();
 
   // The pen first: if the power went in the middle of a line, it's on the wall right now.
@@ -352,6 +391,7 @@ void loop() {
   }
 
   if (coilsTick()) liveTick();
+  if (rtcDoing != (uint32_t)state) rtcDoing = state;
 
   if (!moving()) delay(1);  // nothing to step: let the core rest
 }
