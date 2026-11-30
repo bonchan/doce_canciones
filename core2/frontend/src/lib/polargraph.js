@@ -77,7 +77,7 @@ export const PARAMS = {
   rehome: { label: 'Re-home every', unit: 'lines', min: 0, max: 100, step: 1, def: 1, help: 'Touch the endstops again so lost steps never add up. 0 = only when starting.' },
   simx: { label: 'Dry run speed', unit: '×', min: 1, max: 300, step: 1, def: 30, help: 'How fast the clock runs in the device dry run.' },
   boot: { label: 'When powered on', def: 1, options: [[1, 'home (touch the endstops)'], [0, 'stay still']] },
-  hold: { label: 'Motors when still', def: 1, options: [[1, 'hold (stay powered)'], [2, 'hold, release out of hours'], [0, 'release']] },
+  hold: { label: 'Motors when still', def: 1, options: [[1, 'hold (stay powered)'], [2, 'hold, release outside hours'], [0, 'release']] },
 };
 
 export const DEFAULTS = Object.fromEntries(Object.entries(PARAMS).map(([k, p]) => [k, p.def]));
@@ -190,6 +190,9 @@ export function isClosed(cfg, t) {
   return cfg.open < cfg.close ? m < cfg.open || m >= cfg.close : m >= cfg.close && m < cfg.open;
 }
 export const secondsToOpen = (cfg, t) => (isClosed(cfg, t) ? until(cfg, t, cfg.open) : 0);
+/** Seconds until it has to stop, null if it never does. */
+export const secondsToClose = (cfg, t) =>
+  !cfg.hours || cfg.open === cfg.close ? null : isClosed(cfg, t) ? 0 : until(cfg, t, cfg.close);
 /** Seconds it's open every day. */
 export const openSeconds = (cfg) =>
   (!cfg.hours || cfg.open === cfg.close ? 1440 : (cfg.close - cfg.open + 1440) % 1440) * 60;
@@ -288,6 +291,7 @@ const HOME_FAST = 600; // steps/s
 const HOME_SLOW = 150;
 const HOME_BACKOFF = 10; // mm
 const LIFT_RATE = 300; // steps/s, when leaving the endstops
+const START_SECONDS = 10; // countdown to the first line
 
 /** A move along these points: where the pen is at each moment, as T (s), X, Y. */
 export function planTrack(cfg, g, pts, vmax) {
@@ -322,8 +326,15 @@ export function planTrack(cfg, g, pts, vmax) {
   return { T, X, Y, dur: t };
 }
 
+/** Seconds homing would take from here. */
+export function homeTime(cfg, g, x, y) {
+  const [l, r] = toCords(g, x, y);
+  return Math.max(((l - g.rl) * cfg.spl) / HOME_FAST, ((r - g.rr) * cfg.spr) / HOME_FAST, 0) +
+    HOME_BACKOFF * Math.max(cfg.spl, cfg.spr) * (1 / HOME_FAST + 1 / HOME_SLOW);
+}
+
 // Lowering takes a fast approach and then 10° every 100 ms, so it doesn't slam (see polar_motion.h).
-const penDownTime = (cfg) => 0.15 + 0.1 * Math.ceil(Math.min(90, Math.abs(cfg.down - cfg.up)) / 10) + cfg.penms / 1000;
+export const penDownTime = (cfg) => 0.15 + 0.1 * Math.ceil(Math.min(90, Math.abs(cfg.down - cfg.up)) / 10) + cfg.penms / 1000;
 
 // ── live, simulated ───────────────────────────────────────────────────────
 const PARK_END = 0;
@@ -351,6 +362,7 @@ export function createSim(cfg, g, start, lineFor) {
   let phase = null;
   let sinceHome = Infinity;
   let resting = false; // on its way to the place where it waits, or there
+  let countdown = true;
 
   s.clock = () => start + s.t;
   const dayNow = () => Math.floor((s.clock() + cfg.tz * 3600) / 86400);
@@ -375,11 +387,9 @@ export function createSim(cfg, g, start, lineFor) {
   // Both cords wind at once, each until its own endstop; then back off and touch again, slowly.
   const homing = () => {
     const [l0, r0] = toCords(g, s.x, s.y);
-    const seek = Math.max(((l0 - g.rl) * cfg.spl) / HOME_FAST, ((r0 - g.rr) * cfg.spr) / HOME_FAST, 0);
-    const touch = HOME_BACKOFF * Math.max(cfg.spl, cfg.spr) * (1 / HOME_FAST + 1 / HOME_SLOW);
     return {
       st: 'home',
-      dur: seek + touch,
+      dur: homeTime(cfg, g, s.x, s.y),
       move: (t) => {
         const p = toXY(g, Math.max(g.rl, l0 - (t * HOME_FAST) / cfg.spl), Math.max(g.rr, r0 - (t * HOME_FAST) / cfg.spr));
         s.x = p.x;
@@ -485,6 +495,10 @@ export function createSim(cfg, g, start, lineFor) {
       resting = true;
       return rest();
     }
+    if (countdown) {
+      countdown = false;
+      return still('start', START_SECONDS);
+    }
     setLine();
     return s.line.runs.length ? drawLine() : still('wait', 600);
   };
@@ -517,7 +531,7 @@ export function createSim(cfg, g, start, lineFor) {
       dt -= use;
       s.st = phase.st;
       phase.move(phase.t);
-      s.wait = phase.st === 'wait' || phase.st === 'closed' ? phase.dur - phase.t : 0;
+      s.wait = ['wait', 'start', 'closed'].includes(phase.st) ? phase.dur - phase.t : 0;
       s.pr = phase.st === 'draw' ? phase.t / (phase.dur || 1) : 0;
       if (use === toClose) {
         cut();

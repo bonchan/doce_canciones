@@ -6,22 +6,25 @@
   container-type: inline-size;
 }
 
-/* ── top bar: always in view, the emergency stop is in it ── */
-.pg-bar {
+/* ── top: always in view, with the emergency stop and the notices in it ── */
+.pg-top {
   position: sticky;
   top: 0;
   z-index: 5;
+  background: #0f172a;
+  margin-bottom: 14px;
+}
+
+.embedded-device-page .pg-top { background: #1f2937; }
+
+.pg-bar {
   display: flex;
   flex-wrap: wrap;
   align-items: center;
   gap: 12px 20px;
-  background: #0f172a;
   border-bottom: 1px solid #374151;
   padding: 8px 0;
-  margin-bottom: 14px;
 }
-
-.embedded-device-page .pg-bar { background: #1f2937; }
 
 .pg-title { display: flex; align-items: center; gap: 12px; flex-wrap: wrap; }
 .device-page .pg-title h2 { color: #10b981; font-size: 18px; margin: 0; }
@@ -65,11 +68,22 @@
   background: #422006;
   border: 1px solid #a16207;
   color: #fde68a;
-  padding: 8px 12px;
+  padding: 6px 12px;
   border-radius: 6px;
-  margin-bottom: 10px;
   font-size: 13px;
 }
+
+/* many of them at once scroll instead of covering the page */
+.pg-notices {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 8px 0;
+  max-height: 30vh;
+  overflow-y: auto;
+}
+
+.pg-notices .error-banner { margin: 0; }
 
 /* ── layout ── */
 .pg-layout {
@@ -79,7 +93,7 @@
   align-items: start;
 }
 
-.pg-stage { position: sticky; top: 68px; min-width: 0; }
+.pg-stage { position: sticky; top: calc(var(--pg-top, 60px) + 8px); min-width: 0; }
 .pg-side { display: flex; flex-direction: column; gap: 10px; min-width: 0; }
 
 @container (max-width: 900px) {
@@ -99,6 +113,38 @@
 
 .pg-stage-box canvas { position: absolute; inset: 0; width: 100%; height: 100%; display: block; }
 .pg-stage-box canvas.pickable { cursor: crosshair; }
+
+/* ── what it's doing ── */
+.pg-card {
+  background: #1f2937;
+  border: 1px solid #374151;
+  border-left: 4px solid #6b7280;
+  border-radius: 10px;
+  padding: 10px 14px;
+  margin-bottom: 10px;
+}
+
+.embedded-device-page .pg-card { background: #111827; }
+.pg-card.test { border-left-color: #60a5fa; }
+.pg-card.sim { border-left-color: #c084fc; }
+.pg-card.live { border-left-color: #34d399; }
+.pg-card.bad { border-left-color: #ef4444; }
+.pg-card-top { display: flex; align-items: center; gap: 16px; }
+.pg-card-text { flex: 1; min-width: 0; }
+.pg-card-mode { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 12px; font-size: 12px; color: #9ca3af; }
+.pg-card-title { font-size: 18px; color: #f9fafb; margin-top: 2px; }
+.pg-card-next { font-size: 13px; color: #9ca3af; margin-top: 2px; }
+.pg-outside { color: #fbbf24; font-weight: bold; }
+.pg-timer { font-size: 36px; line-height: 1; color: #f9fafb; font-variant-numeric: tabular-nums; white-space: nowrap; }
+.pg-card .pg-row { margin: 10px 0 0; font-size: 13px; }
+.pg-card .jog-btn { padding: 7px 14px; font-size: 13px; }
+.pg-card .pg-go { background: #064e3b; border-color: #10b981; color: #6ee7b7; }
+
+.pg-chips { display: flex; flex-wrap: wrap; gap: 6px; list-style: none; margin: 10px 0 0; padding: 0; }
+.pg-chips li { font-size: 11px; color: #9ca3af; background: #111827; border: 1px solid #374151; border-radius: 12px; padding: 2px 10px; }
+.pg-chips li.on { color: #6ee7b7; background: #064e3b; border-color: #10b981; font-weight: bold; }
+.pg-progress { height: 6px; background: #111827; border-radius: 3px; margin-top: 10px; overflow: hidden; }
+.pg-progress div { height: 100%; background: #34d399; }
 
 .pg-status {
   display: flex;
@@ -196,6 +242,10 @@
 .pg-field.pending input, .pg-field.pending select { border-color: #f59e0b; }
 .pg-field.bad input { border-color: #ef4444; color: #fca5a5; }
 .pg-field.bad em { color: #fca5a5; }
+
+.pg-check { display: flex; align-items: center; gap: 8px; padding: 4px 0; font-size: 13px; color: #e5e7eb; cursor: pointer; }
+.pg-check input { width: 16px; height: 16px; accent-color: #10b981; }
+.pg-check.pending { color: #f59e0b; }
 
 .pg-slide { display: grid; grid-template-columns: 128px minmax(0, 1fr) 72px; align-items: center; gap: 8px; padding: 4px 0; font-size: 12px; color: #9ca3af; }
 .pg-slide input { width: 100%; min-width: 0; accent-color: #10b981; }

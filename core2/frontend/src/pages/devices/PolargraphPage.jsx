@@ -5,6 +5,7 @@ import PolargraphStage from '../../components/PolargraphStage';
 import {
   PARAMS, DEFAULTS, valid, geometry, reachable, radiusFromDrop, toCords,
   sunLine, todayNumber, dayNumberFromISO, isoFromDayNumber, createSim, estimate, hhmm, openSeconds,
+  homeTime, penDownTime, isClosed, secondsToOpen, secondsToClose,
 } from '../../lib/polargraph';
 import './PolargraphPage.css';
 
@@ -16,19 +17,21 @@ import './PolargraphPage.css';
 //                                  out of hours it stays at home
 //                                  sim: the same on the device, with the motors and the pen disconnected
 //                                  test: everything by hand, nothing by itself
+//   START                          in live: now, skipping the countdown, the wait or the hours
 //   ESTOP / RESET                  stops at once and stays stopped until RESET
 //   SET {key: value}               settings, kept in the device (see PARAMS in lib/polargraph.js)
 //
 // The device's settings come back as node.config (retained), what it's doing as node.telemetry:
-//   mode, st (home travel pendown draw penup park wait closed clock move jog feed idle estop),
+//   mode, st (home start travel pendown draw penup park wait closed clock move jog feed idle estop),
 //   es (emergency stop),
-//   kn (it knows where it is), x, y, pen, lend/rend (endstops), pr (0..1 of the line), n (lines done),
-//   wait (s), err, dl/dr (mm off found at the last homing), rel (mm the switches need to let go),
+//   kn (it knows where it is), x, y, pen, lend/rend (endstops), pr (0..1 of the line), n (lines today),
+//   wait (s), ot (overtime, see START), rs (done with a line, going to where it waits), pv (PROTOCOL), err, dl/dr (mm off found at the last homing), rel (mm the switches need to let go),
 //   k (mm per degree), t (its clock), guess (that clock is a guess), vt (the dry run's own clock), busy,
 //   qlen/qclr/qacc (text).
 //
 // "Simulation" is only this page: it moves nothing, not even in the device.
 
+const PROTOCOL = 2; // same number in esp32_polargraph.ino
 const JOG_EVERY_MS = 250; // the device stops a jog that isn't repeated for 600 ms
 const MODES = [
   ['stop', 'Stop', 'Finish now: pen up, motors still'],
@@ -37,7 +40,7 @@ const MODES = [
   ['live', 'Live', 'Draws today\'s sun line, waits, draws it again... between its hours'],
 ];
 const STEPS = [1, 10, 50, 100];
-const HANDLED = ['MODE', 'ESTOP', 'RESET', 'HALT', 'HOME', 'ZERO', 'OFF', 'JOG', 'MOVE_ABS', 'MOVE_REL', 'PEN', 'FEED',
+const HANDLED = ['MODE', 'START', 'ESTOP', 'RESET', 'HALT', 'HOME', 'ZERO', 'OFF', 'JOG', 'MOVE_ABS', 'MOVE_REL', 'PEN', 'FEED',
   'DRAW', 'SET', 'SET_BOTTOM', 'QUEUE_ADD', 'TIME'];
 
 const round = (v) => Math.round(v * 10000) / 10000;
@@ -48,6 +51,10 @@ const mmss = (s) => {
   const m = Math.floor((t % 3600) / 60);
   const two = (n) => String(n).padStart(2, '0');
   return h ? `${h}:${two(m)}:${two(t % 60)}` : `${m}:${two(t % 60)}`;
+};
+const inHours = (s) => {
+  const m = Math.ceil(s / 60);
+  return m < 60 ? `${m} min` : `${Math.floor(m / 60)} h ${String(m % 60).padStart(2, '0')} min`;
 };
 const clock = (t, tz) => new Date((t + tz * 3600) * 1000).toISOString().slice(11, 16);
 
@@ -61,14 +68,129 @@ function describe(st, { pr = 0, wait = 0 }, cfg) {
     case 'penup': return 'Lifting the pen';
     case 'park': return 'Going to where it waits';
     case 'wait': return `Waiting, next line in ${mmss(wait)}`;
-    case 'closed': return `Out of hours, starts at ${hhmm(cfg.open)} (in ${mmss(wait)})`;
+    case 'start': return `Starting in ${mmss(wait)}`;
+    case 'closed': return `Outside working hours, starts at ${hhmm(cfg.open)} (in ${mmss(wait)})`;
     case 'clock': return 'Waiting to know what day it is';
     case 'move': return 'Moving';
     case 'jog': return 'Jogging';
     case 'feed': return 'Feeding cord';
     case 'estop': return 'EMERGENCY STOP';
-    default: return 'Still';
+    case 'idle': return 'Still';
+    default: return `Doing "${st}", which this page doesn't know: it's older than the firmware`;
   }
+}
+
+// ── what it's doing ───────────────────────────────────────────────────────
+// Title, what comes next, the seconds left of this step (`about`: worked out here, not told by the device)
+// and which of the LIVE steps it is.
+function status({ mode, estop, tele, cfg, g, line, time, outside }) {
+  if (estop) return { title: 'EMERGENCY STOP', next: 'Press RELEASE when it\'s safe. It will not move until then.' };
+  if (mode !== 'live' && mode !== 'sim') {
+    const next = {
+      stop: outside
+        ? `Outside working hours: Live will home and wait until ${hhmm(cfg.open)}. To test now, uncheck Working hours.`
+        : 'Press Live to draw today\'s line, or Test to move it by hand.',
+      test: tele.st === 'idle' ? (tele.kn ? 'Ready to move by hand.' : 'It doesn\'t know where it is. Press Home, in the Test panel.') : '',
+    }[mode] || '';
+    return { title: tele.st === 'idle' ? (mode === 'test' ? 'Ready' : 'Stopped') : describe(tele.st, tele, cfg), next };
+  }
+
+  const line1 = (tele.n || 0) + 1;
+  const here = typeof tele.x === 'number' ? tele : null;
+  const first = line.runs[0]?.[0];
+  const far = (p) => (here && p ? Math.hypot(here.x - p[0], here.y - p[1]) / cfg.travel : null);
+  const place = cfg.park === 0 ? 'stays there' : cfg.park === 2 ? 'goes to where the next line starts' : 'goes up home';
+  const waits = cfg.wait ? `waits ${round(cfg.wait)} min` : 'draws the next one';
+  const stops = outside && !tele.ot; // it isn't going to draw another one now
+  const until = `stays there until ${hhmm(cfg.open)}: it's outside working hours.`;
+  const after = stops ? `Then it goes home and ${until}` : `Then it ${place} and ${waits}.`;
+  const homing = here && tele.kn ? homeTime(cfg, g, here.x, here.y) : null;
+
+  switch (tele.st) {
+    case 'home':
+      return tele.rs
+        ? { step: 4, title: 'Going up home, touching the endstops', left: homing, about: true, next: stops ? `Then it ${until}` : `Then it ${waits}.` }
+        : { step: 0, title: 'Homing: winding up to the endstops', left: homing, about: true, next: stops ? `Then it ${until}` : `Then line ${line1}.` };
+    case 'start':
+      return { step: 1, title: 'Starting in', left: tele.wait, next: `It will go to the start and draw line ${line1}.`, skip: true };
+    case 'travel':
+      return { step: 2, title: 'Going to the start of the line', left: far(first), about: true, next: `Then it draws line ${line1}.` };
+    case 'pendown':
+      return { step: 2, title: 'Lowering the pen', left: penDownTime(cfg), about: true, next: `Then it draws line ${line1}.` };
+    case 'draw':
+      return { step: 3, title: `Drawing line ${line1}`, left: time ? time.draw * (1 - (tele.pr || 0)) : null, about: true,
+        next: after, pr: tele.pr || 0 };
+    case 'penup':
+      return { step: 3, title: 'Lifting the pen', next: after, pr: tele.pr || 0 };
+    case 'park':
+      return { step: 4, title: cfg.park === 2 && !stops ? 'Going to where the next line starts' : 'Going up home',
+        left: far(cfg.park === 2 && !stops ? first : [0, 0]), about: true, next: stops ? `Then it ${until}` : `Then it ${waits}.`, skip: true };
+    case 'wait':
+      return { step: 5, title: `Waiting, line ${line1} in`, left: tele.wait, next: 'Then it goes to the start and draws.', skip: true };
+    case 'closed':
+      return { step: 5, title: `Outside working hours, starts at ${hhmm(cfg.open)}, in`, left: tele.wait,
+        next: `It works from ${hhmm(cfg.open)} to ${hhmm(cfg.close)}. To test now, uncheck Working hours or press Start now.`, skip: true };
+    case 'clock':
+      return { title: 'Waiting to know what day it is', left: tele.wait || null,
+        next: 'The backend or internet tells it. If neither does, it goes on with the last date it remembers.' };
+    default:
+      return { title: describe(tele.st, tele, cfg), next: '' };
+  }
+}
+
+// Counts down by itself between two messages from the device. `stamp` changes with every message.
+function useTimer(seconds, stamp) {
+  const [end, setEnd] = useState(null);
+  const [now, setNow] = useState(() => Date.now());
+  useEffect(() => {
+    const t = typeof seconds === 'number' ? Date.now() + seconds * 1000 : null;
+    // a second more or less is only the message taking its time: don't make the timer jump
+    setEnd((old) => (t !== null && old !== null && Math.abs(t - old) < 1500 ? old : t));
+  }, [seconds, stamp]);
+  useEffect(() => {
+    const i = setInterval(() => setNow(Date.now()), 500);
+    return () => clearInterval(i);
+  }, []);
+  return end === null ? null : Math.max(0, (end - now) / 1000);
+}
+
+function StatusCard({ info, mode, estop, stamp, tele, ready, offline, hours, outside, onStart, onHours }) {
+  const left = useTimer(offline ? null : info.left, stamp);
+  const looping = ready && !estop && (mode === 'live' || mode === 'sim');
+  const name = MODES.find(([m]) => m === mode)?.[1];
+  return (
+    <section className={`pg-card ${estop ? 'bad' : mode || 'off'}`}>
+      <div className="pg-card-top">
+        <div className="pg-card-text">
+          <div className="pg-card-mode">
+            <b className={`pg-led ${estop ? 'bad' : mode || 'off'}`} />
+            {offline || (estop ? '' : name)}
+            {looping && <span>{tele.n || 0} lines today</span>}
+            <span className={outside ? 'pg-outside' : ''}>{hours}</span>
+            {looping && mode === 'sim' && tele.vt > 0 && <span>its clock: {clock(tele.vt, tele.tz)}</span>}
+          </div>
+          {!offline && <div className="pg-card-title">{info.title}</div>}
+          {!offline && info.next && <div className="pg-card-next">{info.next}</div>}
+        </div>
+        {left !== null && <div className="pg-timer" title={info.about ? 'About' : ''}>{info.about ? '~' : ''}{mmss(left)}</div>}
+      </div>
+      {looping && typeof info.step === 'number' && (
+        <ol className="pg-chips">
+          {['Home', 'Countdown', 'To the start', 'Draw', 'To where it waits', 'Wait'].map((s, i) => (
+            <li key={s} className={i === info.step ? 'on' : ''}>{s}</li>
+          ))}
+        </ol>
+      )}
+      {looping && info.step === 3 && <div className="pg-progress"><div style={{ width: `${info.pr * 100}%` }} /></div>}
+      {looping && (info.skip || !!tele.ot) && (
+        <div className="pg-row">
+          {info.skip && <button className="jog-btn pg-go" onClick={onStart}>Start now</button>}
+          {!!tele.ot && <span className="pg-warn">Working outside its hours because of Start now.</span>}
+          {!!tele.ot && <button className="jog-btn" onClick={onHours}>Follow the hours</button>}
+        </div>
+      )}
+    </section>
+  );
 }
 
 // ── settings ──────────────────────────────────────────────────────────────
@@ -183,6 +305,15 @@ function Slide({ f, k, min, max, step, show }) {
         onBlur={commit}
       />
       <b>{show ? show(f.cfg[k]) : `${round(f.cfg[k])} ${p.unit || ''}`}</b>
+    </label>
+  );
+}
+
+function Check({ f, k, children }) {
+  return (
+    <label className={`pg-check${f.isPending(k) ? ' pending' : ''}`}>
+      <input type="checkbox" checked={f.cfg[k] === 1} onChange={(e) => f.save({ [k]: e.target.checked ? 1 : 0 })} />
+      {children}
     </label>
   );
 }
@@ -330,6 +461,17 @@ export default function PolargraphPage({ node, sendCommand, drawText, cancelDraw
     return () => window.removeEventListener('keydown', onKey);
   }, [ready, brake]);
 
+  // The title and the notices stay in view. The wall sticks right below them, whatever they measure.
+  const pageRef = useRef(null);
+  const topRef = useRef(null);
+  useEffect(() => {
+    const ro = new ResizeObserver(() => {
+      pageRef.current?.style.setProperty('--pg-top', `${topRef.current?.offsetHeight ?? 0}px`);
+    });
+    ro.observe(topRef.current);
+    return () => ro.disconnect();
+  }, []);
+
   // ── what to show ──
   const hasPos = node.online && typeof tele.x === 'number' && typeof tele.y === 'number';
   const [target, setTarget] = useState(null);
@@ -374,8 +516,27 @@ export default function PolargraphPage({ node, sendCommand, drawText, cancelDraw
   const measuredFeed = Number(String(feed.measured).replace(',', '.'));
   const spKey = feed.side === 'l' ? 'spl' : 'spr';
 
+  // ── working hours ──
+  // by the device's clock if it has one (the dry run's own, in a dry run)
+  const moment = ready ? (mode === 'sim' && tele.vt) || tele.t || now / 1000 : now / 1000;
+  const always = !cfg.hours || cfg.open === cfg.close || (ready && !!tele.guess);
+  const outside = !always && isClosed(cfg, moment);
+  const times = `${hhmm(cfg.open)} to ${hhmm(cfg.close)}`;
+  const hoursTag = !cfg.hours ? 'Working hours off'
+    : always ? 'Working hours ignored' : outside ? `Outside working hours (${times})` : `Working hours ${times}`;
+  const hoursNow = !cfg.hours ? 'Off: in Live it works day and night.'
+    : cfg.open === cfg.close ? 'Both times are the same: it works day and night.'
+      : always ? 'Ignored, because the device doesn\'t know the time.'
+        : outside ? `Now it's ${clock(moment, cfg.tz)}, outside: starts in ${inHours(secondsToOpen(cfg, moment))}.`
+          : `Now it's ${clock(moment, cfg.tz)}, inside: stops in ${inHours(secondsToClose(cfg, moment))}.`;
+
+  const info = status({ mode, estop, tele, cfg, g, line: lineFor(today), time, outside });
+  const offline = !node.online ? 'Offline' : !known ? 'Old firmware' : '';
+
   // ── things worth telling ──
   const notices = [];
+  if (ready && tele.pv > PROTOCOL) notices.push('This page is older than the device\'s firmware. Update the NUC (System tab) and reload the page.');
+  else if (ready && tele.pv !== PROTOCOL) notices.push('The device\'s firmware is older than this page. Flash esp32_polargraph again.');
   if (node.online && !known) notices.push('This device runs the old polargraph firmware. The page works as a simulation until esp32_polargraph is flashed.');
   if (g.error) notices.push(g.error);
   if (cfg.rl === DEFAULTS.rl && cfg.rr === DEFAULTS.rr) notices.push('The radii are still the factory guess. Measure them (Body, below), everything else depends on them.');
@@ -389,47 +550,50 @@ export default function PolargraphPage({ node, sendCommand, drawText, cancelDraw
   }
 
   return (
-    <div className="app device-page pg-page">
+    <div className="app device-page pg-page" ref={pageRef}>
       <Link className="back-link" to="/devices">&larr; Back to devices</Link>
 
-      <header className="pg-bar">
-        <div className="pg-title">
-          <h2>Polargraph <span className="device-id">{id}</span></h2>
-          <div className={`status-badge ${node.online ? 'connected' : 'disconnected'}`}>{node.online ? 'Online' : 'Offline'}</div>
-        </div>
-        <div className="pg-modes" role="group" aria-label="mode">
-          {MODES.map(([m, name, title]) => (
-            <button key={m} className={`pg-mode ${m}${mode === m && !estop ? ' on' : ''}`} title={title}
-              disabled={!ready || estop} onClick={() => setMode(m)}>
-              {name}
+      <div className="pg-top" ref={topRef}>
+        <header className="pg-bar">
+          <div className="pg-title">
+            <h2>Polargraph <span className="device-id">{id}</span></h2>
+            <div className={`status-badge ${node.online ? 'connected' : 'disconnected'}`}>{node.online ? 'Online' : 'Offline'}</div>
+          </div>
+          <div className="pg-modes" role="group" aria-label="mode">
+            {MODES.map(([m, name, title]) => (
+              <button key={m} className={`pg-mode ${m}${mode === m && !estop ? ' on' : ''}`} title={title}
+                disabled={!ready || estop} onClick={() => setMode(m)}>
+                {name}
+              </button>
+            ))}
+          </div>
+          {estop ? (
+            <button className="pg-estop release" onClick={() => send('RESET')}>RELEASE</button>
+          ) : (
+            <button className="pg-estop" disabled={!ready} onClick={brake} title="Stops everything at once. Esc does the same.">
+              EMERGENCY STOP
             </button>
-          ))}
-        </div>
-        {estop ? (
-          <button className="pg-estop release" onClick={() => send('RESET')}>RELEASE</button>
-        ) : (
-          <button className="pg-estop" disabled={!ready} onClick={brake} title="Stops everything at once. Esc does the same.">
-            EMERGENCY STOP
-          </button>
-        )}
-      </header>
+          )}
+        </header>
 
-      {error && <div className="error-banner">{error}</div>}
-      {notices.map((n) => <div key={n} className="pg-notice">{n}</div>)}
+        {(error || notices.length > 0) && (
+          <div className="pg-notices">
+            {error && <div className="error-banner">{error}</div>}
+            {notices.map((n) => <div key={n} className="pg-notice">{n}</div>)}
+          </div>
+        )}
+      </div>
 
       <div className="pg-layout">
         <div className="pg-stage">
-          <div className="pg-status">
-            <b className={`pg-led ${estop ? 'bad' : mode || 'off'}`} />
-            <span>
-              {!node.online ? 'Offline' : !known ? 'Old firmware'
-                : `${estop ? '' : `${MODES.find(([m]) => m === mode)?.[1] ?? ''} · `}${describe(tele.st, tele, cfg)}`}
-            </span>
-            {ready && !tele.kn && !estop && <span className="pg-warn">doesn't know where it is, home it</span>}
-            {ready && (mode === 'live' || mode === 'sim') && <span>{tele.n || 0} lines today</span>}
-            {ready && mode === 'sim' && tele.vt > 0 && <span>dry run clock {clock(tele.vt, cfg.tz)}</span>}
-            {job && <span>Writing text, {job.reached}/{job.total}</span>}
-          </div>
+          <StatusCard info={info} mode={mode} estop={estop} tele={{ ...tele, tz: cfg.tz }} stamp={tele.millis} ready={ready}
+            offline={offline} hours={hoursTag} outside={outside} onStart={() => send('START')} onHours={() => send('START', { on: false })} />
+          {(job || (ready && !tele.kn && !estop && mode !== 'test')) && (
+            <div className="pg-status">
+              {ready && !tele.kn && !estop && mode !== 'test' && <span className="pg-warn">It doesn't know where it is until it homes</span>}
+              {job && <span>Writing text, {job.reached}/{job.total}</span>}
+            </div>
+          )}
 
           <PolargraphStage scene={scene} simRef={sim.ref} simOn={simOn} drawRef={drawRef}
             pickable={still && !!tele.kn && !simOn} onPick={pick} />
@@ -495,25 +659,26 @@ export default function PolargraphPage({ node, sendCommand, drawText, cancelDraw
             <Slide f={f} k="speed" max={20} />
             <Slide f={f} k="travel" max={20} />
             <Field f={f} k="park" />
-            <Field f={f} k="hours" />
-            {cfg.hours === 1 && (
-              <>
-                <div className="pg-fields">
-                  <Field f={f} k="open" />
-                  <Field f={f} k="close" />
-                </div>
-                <Field f={f} k="late" />
-              </>
-            )}
             <Field f={f} k="rehome" />
             <Field f={f} k="hold" />
             <Field f={f} k="boot" />
             <Field f={f} k="simx" />
             <p className="dim">
               Live goes home, to the start of the line, pen down, draws, pen up, goes where it waits and starts
-              again. Out of hours it stays up at home. If something interrupts it, it homes and starts that line
+              again. Outside working hours it stays up at home. If something interrupts it, it homes and starts that line
               over. If the power goes while it's in Live, it goes back to Live on its own. An emergency stop doesn't.
             </p>
+          </Panel>
+
+          <Panel title="Working hours" open note={cfg.hours ? times : 'off'}>
+            <Check f={f} k="hours">Only work between these hours</Check>
+            <div className="pg-fields">
+              <Field f={f} k="open" />
+              <Field f={f} k="close" />
+            </div>
+            <Field f={f} k="late" />
+            <p className={outside ? 'pg-warn' : 'dim'}>{hoursNow}</p>
+            <p className="dim">Uncheck it to test Live at any time. Outside the hours it waits up at home.</p>
           </Panel>
 
           <Panel title="Sun line" open note={line.sun ? isoFromDayNumber(day) : ''}>
