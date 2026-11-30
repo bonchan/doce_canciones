@@ -42,20 +42,12 @@ def text_to_strokes_mm(
     is" true rather than anchored to some fixed frame the way the solar
     path is.
 
-    No attempt is made to keep the result within the polargraph's physical
-    working rectangle — long text starting near an edge can run past it.
-    That's a deliberate simplification for now, not an oversight.
+    No attempt is made to keep the result inside the space the polargraph
+    can draw on: the device keeps each point in it (points past the edges
+    are drawn on the edge), so long text starting near a side gets squashed.
 
-    Coordinates come out already in the firmware's own x/y convention
-    (matching PolargraphPage.jsx's toPixel/toMm — both axes mirrored
-    relative to "visually rightward"/"visually upward") rather than
-    Hershey's own coordinate space, so these can be handed straight to
-    QUEUE_ADD/MOVE_ABS same as anywhere else in this codebase. Note this
-    is a different mirroring than solar_path.py's (which only flips x) —
-    Hershey's y increases upward, unlike solar_path.py's own elevation-
-    based y formula, which already increases downward on its own. If the
-    frontend's toPixel/toMm convention ever changes, both flips below need
-    to change with it.
+    Coordinates are the firmware's: mm, +x right, +y down, seen from the
+    front. Hershey's y grows upward, so only y is flipped.
     """
     if not text:
         return []
@@ -78,14 +70,8 @@ def text_to_strokes_mm(
     for raw_stroke in raw_strokes:
         stroke = []
         for hx, hy in raw_stroke:
-            dx = hx - anchor_x  # visually-rightward offset from the anchor
-            dy = hy - anchor_y  # visually-UPWARD offset from the anchor — confirmed by rendering
-                                 # "T": the top bar comes out at a *larger* y than the descending
-                                 # stem's bottom, i.e. normalize_rendering()'s y increases upward,
-                                 # not downward like the rest of this codebase assumes. Both x and y
-                                 # need mirroring here, not just x.
-            x = start_x - dx    # firmware x is mirrored relative to "visually rightward"
-            y = start_y - dy    # firmware y is mirrored relative to "visually upward"
+            x = start_x + (hx - anchor_x)
+            y = start_y - (hy - anchor_y)  # Hershey's y grows upward, the firmware's downward
             stroke.append((round(x, 2), round(y, 2)))
         strokes.append(stroke)
     return strokes

@@ -78,29 +78,8 @@ export default function useDevices() {
     [apiKey]
   );
 
-  // Draw-job endpoints are separate from sendCommand (not a raw device
-  // capability — the backend orchestrates a whole multi-point job). No
-  // body needed; the backend computes the points itself.
-  const drawSolarPath = useCallback(
-    (deviceId, scale = 1, date = null) => {
-      setError('');
-      const params = new URLSearchParams({ scale });
-      if (date) params.set('date', date);  // omit entirely to let the backend default to today
-      fetch(`${API_BASE}/api/devices/${deviceId}/draw/solar_path?${params}`, {
-        method: 'POST',
-        headers: { ...(apiKey ? { 'X-API-Key': apiKey } : {}) },
-      })
-        .then(async (res) => {
-          if (!res.ok) {
-            const body = await res.json().catch(() => ({}));
-            throw new Error(body.detail || `${res.status} ${res.statusText}`);
-          }
-        })
-        .catch((err) => setError(`Draw solar path on ${deviceId} failed: ${err.message}`));
-    },
-    [apiKey]
-  );
-
+  // Separate from sendCommand because writing isn't a single device command: the
+  // backend streams the points to it (see drawing.py).
   const drawText = useCallback(
     (deviceId, text, letterHeightMm = 30) => {
       setError('');
@@ -183,7 +162,6 @@ export default function useDevices() {
     setApiKey,
     error,
     sendCommand,
-    drawSolarPath,
     drawText,
     cancelDrawing,
     uploadAudio,

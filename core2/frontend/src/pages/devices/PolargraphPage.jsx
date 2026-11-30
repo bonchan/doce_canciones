@@ -1,507 +1,678 @@
-import React, { useRef, useEffect, useState, useMemo } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { Link } from 'react-router-dom';
 import CommandPanel from '../../components/CommandPanel';
+import PolargraphStage from '../../components/PolargraphStage';
+import {
+  PARAMS, DEFAULTS, valid, geometry, reachable, radiusFromDrop, toCords,
+  sunLine, todayNumber, dayNumberFromISO, isoFromDayNumber, createSim, estimate,
+} from '../../lib/polargraph';
+import './PolargraphPage.css';
 
-// Fallback px/mm and square size used only if the device hasn't announced
-// my/md (motor_y/motor_dist — short field names, see esp32_polargraph.ino's
-// name-mapping comment above CAPS_PUBLISHES) yet.
-const FALLBACK_SCALE = 0.3;
-const FALLBACK_SIZE = 600;
-const MAX_DIM = 600;  // longer canvas edge, in px
-const PAD = 24;
+// polargraph — esp32_polargraph. Draws today's sun line over and over, all day, by itself: the device
+// works out the line and the dead zone on its own (polar_*.h there, lib/polargraph.js here), so it keeps
+// going without this page, the backend or the WiFi.
+//
+//   MODE {m: stop|test|sim|live}   live: home, go to the start, pen down, draw, pen up, wait, again
+//                                  sim: the same on the device, with the motors and the pen disconnected
+//                                  test: everything by hand, nothing by itself
+//   ESTOP / RESET                  stops at once and stays stopped until RESET
+//   SET {key: value}               settings, kept in the device (see PARAMS in lib/polargraph.js)
+//
+// The device's settings come back as node.config (retained), what it's doing as node.telemetry:
+//   mode, st (home travel pendown draw penup wait clock move jog feed idle estop), es (emergency stop),
+//   kn (it knows where it is), x, y, pen, lend/rend (endstops), pr (0..1 of the line), n (lines done),
+//   wait (s), err, dl/dr (mm off found at the last homing), rel (mm the switches need to let go),
+//   k (mm per degree), t (its clock), guess (that clock is a guess), busy, qlen/qclr/qacc (text).
+//
+// "Simulation" is only this page: it moves nothing, not even in the device.
 
-// Polargraph device page: canvas with an orange dot at the calibrated
-// origin (0,0) and a dot at the firmware's believed current position, jog
-// controls, a single "set home" calibration button, and the generic
-// command panel.
-export default function PolargraphPage({ node, sendCommand,
-  drawSolarPath, drawText, cancelDrawing, error }) {
-  const caps = node.capabilities || { publishes: [], subscribes: [] };
-  const canvasRef = useRef(null);
+const JOG_EVERY_MS = 250; // the device stops a jog that isn't repeated for 600 ms
+const MODES = [
+  ['stop', 'Stop', 'Finish now: pen up, motors still'],
+  ['test', 'Test', 'Move it by hand, try things out'],
+  ['sim', 'Dry run', 'The device does everything LIVE does, without moving the motors or the pen'],
+  ['live', 'Live', 'Draws today\'s sun line, waits, draws it again...'],
+];
+const STEPS = [1, 10, 50, 100];
+const HANDLED = ['MODE', 'ESTOP', 'RESET', 'HALT', 'HOME', 'ZERO', 'OFF', 'JOG', 'MOVE_ABS', 'MOVE_REL', 'PEN', 'FEED',
+  'DRAW', 'SET', 'SET_BOTTOM', 'QUEUE_ADD', 'TIME'];
 
-  const telemetry = node.telemetry || {};
-  const hasPosition = typeof telemetry.x === 'number' && typeof telemetry.y === 'number';
-  // node.meta keys are the firmware's short announce field names (my/md/mys
-  // for motor_y/motor_dist/motor_y_steps) — see the name-mapping comment
-  // above CAPS_PUBLISHES in esp32_polargraph.ino.
-  const motorY = node.meta && typeof node.meta.my === 'number' ? node.meta.my : null;
-  const motorDist = node.meta && typeof node.meta.md === 'number' ? node.meta.md : null;
+const round = (v) => Math.round(v * 10000) / 10000;
+const same = (a, b) => typeof a === 'number' && Math.abs(a - b) <= 1e-4 * Math.max(1, Math.abs(b));
+const mmss = (s) => {
+  const t = Math.max(0, Math.round(s));
+  const h = Math.floor(t / 3600);
+  const m = Math.floor((t % 3600) / 60);
+  const two = (n) => String(n).padStart(2, '0');
+  return h ? `${h}:${two(m)}:${two(t % 60)}` : `${m}:${two(t % 60)}`;
+};
+const clock = (t, tz) => new Date((t + tz * 3600) * 1000).toISOString().slice(11, 16);
 
-  // Physical drop height of THIS installation, in steps — see
-  // esp32_polargraph.ino's SET_MOTOR_Y / motorYSteps for why steps rather
-  // than mm (a step count is a fact about this rig at this location,
-  // independent of stepsPerMm calibration; motor_y in mm above is only
-  // ever derived from it firmware-side). Editable here so a new install
-  // site is "wind down to the real bottom, read the step count, save it"
-  // rather than a firmware recompile.
-  const motorYSteps = node.meta && typeof node.meta.mys === 'number' ? node.meta.mys : null;
-  const [motorYStepsInput, setMotorYStepsInput] = useState('');
-  // Pre-fill from the device's own announced value, but only once — after
-  // that it's the user's to edit without each telemetry/meta update
-  // fighting their typing.
-  const [motorYStepsSynced, setMotorYStepsSynced] = useState(false);
+// What the machine is doing, in words. Works for the device's telemetry and for the simulation.
+function describe(st, { pr = 0, wait = 0, n = 0 } = {}) {
+  switch (st) {
+    case 'home': return 'Homing: winding up to the endstops';
+    case 'travel': return 'Going to the start of the line';
+    case 'pendown': return 'Lowering the pen';
+    case 'draw': return `Drawing, ${Math.round(pr * 100)}%`;
+    case 'penup': return 'Lifting the pen';
+    case 'wait': return `Waiting, line ${n + 1} in ${mmss(wait)}`;
+    case 'clock': return 'Waiting to know what day it is';
+    case 'move': return 'Moving';
+    case 'jog': return 'Jogging';
+    case 'feed': return 'Feeding cord';
+    case 'estop': return 'EMERGENCY STOP';
+    default: return 'Still';
+  }
+}
+
+// ── settings ──────────────────────────────────────────────────────────────
+// What the device has, with the edits made here on top: the drawing and the simulation follow an edit
+// right away, and it's sent when the field is left (or the slider released).
+function useSettings(node, ready, sendCommand) {
+  const config = node.config || {};
+  const [draft, setDraft] = useState({});
+  const id = node.device_id;
+  const configKey = JSON.stringify(config);
+
+  // an edit is over once the device reports that same value
   useEffect(() => {
-    if (!motorYStepsSynced && motorYSteps !== null) {
-      setMotorYStepsInput(String(motorYSteps));
-      setMotorYStepsSynced(true);
-    }
-  }, [motorYStepsSynced, motorYSteps]);
+    const now = JSON.parse(configKey);
+    setDraft((d) => {
+      const left = Object.entries(d).filter(([k, v]) => !same(now[k], v));
+      return left.length === Object.keys(d).length ? d : Object.fromEntries(left);
+    });
+  }, [configKey]);
 
-  // Backend-orchestrated drawing job (currently just "solar_path") — see
-  // drawing.py. null/undefined whenever nothing is running; the backend
-  // clears it a moment after a job finishes or is cancelled, which is what
-  // makes the line disappear on its own.
-  const job = node.job;
-  const isDrawing = !!job && job.status === 'running';
+  const key = JSON.stringify(Object.fromEntries(
+    Object.keys(PARAMS).map((k) => [k, draft[k] ?? (valid(k, config[k]) ? config[k] : DEFAULTS[k])])
+  ));
+  const cfg = useMemo(() => JSON.parse(key), [key]); // a new object only when a value really changes
 
-  // Green target dot from a canvas click, cleared once the reported
-  // position gets close enough (or the arrival check has no way to fire,
-  // if the device has never been zeroed — see effect below).
-  const [target, setTarget] = useState(null);
+  const edit = useCallback((k, v) => setDraft((d) => ({ ...d, [k]: v })), []);
+  const drop = useCallback((k) => setDraft((d) => Object.fromEntries(Object.entries(d).filter(([x]) => x !== k))), []);
+  const save = useCallback((values) => {
+    setDraft((d) => ({ ...d, ...values }));
+    if (ready) sendCommand(id, 'SET', values);
+  }, [id, ready, sendCommand]);
 
-  // Solar path scale — shrinks the traced shape toward the working
-  // rectangle's center (see solar_path.py); 0.5 default so it doesn't fill
-  // the whole frame edge-to-edge out of the box.
-  const [solarScale, setSolarScale] = useState(0.5);
-
-  // Which day's sun path to draw. Unchecked (the common case) means "use
-  // today" — the date input still holds a value so it's ready to go the
-  // moment the checkbox is ticked, but it's only actually sent to the
-  // backend when useCustomDate is true (see drawSolarPath call below); the
-  // backend defaults to today itself whenever no date param is present, so
-  // there's no need to keep this in sync with "today" while unchecked.
-  const [useCustomDate, setUseCustomDate] = useState(false);
-  const [drawDate, setDrawDate] = useState(() => new Date().toISOString().slice(0, 10));
-
-  // Pen-lift servo (P13, SERVO_SET {pos: raw value}) — the firmware clamps
-  // whatever pos it's sent into [servoUp, servoWrite], so sending these
-  // extreme values snaps onto the exact same up/write presets a boolean
-  // toggle would have used; telemetry's swr ("servo_write" — short field
-  // name, see esp32_polargraph.ino) is still a plain bool
-  // (servoPos === the write preset exactly), so it's still a reliable
-  // on/off read for this specific button, just not for PEN CAL below (an
-  // in-between position won't match either preset, which is expected).
-  const isWriting = telemetry.swr === true;
-
-  // Placeholder — replace with whatever number calibration turns out to
-  // need. Sent as-is via SERVO_SET {pos: ...}; since it's not one of the
-  // toggle's extreme values, the firmware won't clamp it away as long as
-  // it's within [servoUp, servoWrite].
-  const PEN_CAL_POS = 86;
-
-  // Text to write, starting wherever the gondola currently is (see
-  // drawing.start_text_job / text_path.py) — no textbox-side validation
-  // of where the text will physically land; the backend/firmware clamp
-  // (or don't, per the "assume it's possible" instruction for this
-  // feature) is what actually governs that.
-  const [writeText, setWriteText] = useState('hola');
-
-  // Letter height in mm, sent as-is via drawText's letter_height_mm param
-  // — this is what actually controls the size of the written text on the
-  // canvas. 90 default so it's clearly visible against a 1000-1200mm-tall
-  // working rectangle; text_path.py's own DEFAULT_LETTER_HEIGHT_MM only
-  // applies if this param is omitted entirely, which the button below
-  // never does, so that backend constant isn't really "the" default in
-  // practice — this slider is.
-  const [letterHeight, setLetterHeight] = useState(150);
-
-  // Canvas is sized to the real working rectangle (motorDist wide x motorY
-  // tall), letterboxed within MAX_DIM so it's never stretched — 1mm is the
-  // same number of px on both axes. Origin sits at top-middle (the ZERO
-  // reference point): horizontally centered since motorDist spans evenly on
-  // either side of x=0, at the top since y=0 is up near the motors.
-  const { width, height, mapping } = useMemo(() => {
-    if (!motorY || !motorDist) {
-      const originX = FALLBACK_SIZE / 2;
-      const originY = PAD;
-      return {
-        width: FALLBACK_SIZE,
-        height: FALLBACK_SIZE,
-        mapping: {
-          toPixel: (x, y) => [originX - x * FALLBACK_SCALE, originY + y * FALLBACK_SCALE],
-          toMm: (px, py) => [-(px - originX) / FALLBACK_SCALE, (py - originY) / FALLBACK_SCALE],
-        },
-      };
-    }
-    const scale = (MAX_DIM - 2 * PAD) / Math.max(motorDist, motorY);
-    const w = motorDist * scale + 2 * PAD;
-    const h = motorY * scale + 2 * PAD;
-    const originX = w / 2;
-    const originY = PAD;
-    return {
-      width: w,
-      height: h,
-      mapping: {
-        toPixel: (x, y) => [originX - x * scale, originY + y * scale],
-        toMm: (px, py) => [-(px - originX) / scale, (py - originY) / scale],
-      },
-    };
-  }, [motorY, motorDist]);
-
-  // -1/0/1 per motor. The firmware's WIND handler reads both l and r from
-  // every command (defaulting anything missing to 0), so each click has to
-  // resend the *combined* state, not just the motor that changed — that's
-  // what lets L and R run independently/simultaneously.
-  const [windL, setWindL] = useState(0);
-  const [windR, setWindR] = useState(0);
-
-  const jogL = (dir) => {
-    const next = windL === dir ? 0 : dir;
-    setWindL(next);
-    sendCommand(node.device_id, 'WIND', { l: next, r: windR });
+  return {
+    cfg,
+    config,
+    edit,
+    drop,
+    save,
+    pending: draft,
+    isPending: (k) => k in draft && !same(config[k], draft[k]),
+    discard: () => setDraft({}),
+    sendAll: () => sendCommand(id, 'SET', draft),
   };
-  const jogR = (dir) => {
-    const next = windR === dir ? 0 : dir;
-    setWindR(next);
-    sendCommand(node.device_id, 'WIND', { l: windL, r: next });
+}
+
+function Field({ f, k, label }) {
+  const p = PARAMS[k];
+  const [text, setText] = useState(null); // null: not being edited
+  const read = (s) => (s.trim() === '' ? NaN : Number(s.replace(',', '.')));
+  const bad = text !== null && !valid(k, read(text));
+
+  const change = (s) => {
+    setText(s);
+    if (valid(k, read(s))) f.edit(k, read(s));
   };
-  const haltJog = () => {
-    setWindL(0);
-    setWindR(0);
-    // cancelDrawing sends HALT itself (which also clears the on-device
-    // point queue) *and* cancels the backend job/clears its line — a plain
-    // sendCommand(..., 'HALT') would stop the motors but leave the backend
-    // job polling away, oblivious, and it'd just refill the queue and the
-    // gondola would start moving again on its own a moment later.
-    cancelDrawing(node.device_id);
+  const finish = () => {
+    if (text === null) return;
+    if (bad) f.drop(k);
+    else f.save({ [k]: read(text) });
+    setText(null);
   };
-
-  useEffect(() => {
-    const canvas = canvasRef.current;
-    if (!canvas) return;
-    const ctx = canvas.getContext('2d');
-
-    ctx.clearRect(0, 0, width, height);
-
-    // Both axes are flipped relative to the firmware's raw x/y: confirmed
-    // on the physical rig that moving up reads as -y (opposite of what the
-    // geometry model assumes) and, via a click-target test (clicking left
-    // of center should move the gondola left — it moved right instead,
-    // confirmed after a clean backend/firmware restart), that +x also
-    // needs mirroring. We flip here rather than in firmware, since
-    // MOVE_ABS/HOME/calibration are internally consistent regardless of
-    // what the firmware calls "+x"/"+y". toPixel/toMm share this exact
-    // convention (see handleCanvasClick below), so a click target and the
-    // live position dot can never visually disagree with each other by
-    // construction — if either axis ever looks backward again, both
-    // directions of that axis's mapping need to change together, and
-    // solar_path.py's x formula (backend) needs to match too.
-    const { toPixel } = mapping;
-    const clampX = (v) => Math.max(4, Math.min(width - 4, v));
-    const clampY = (v) => Math.max(4, Math.min(height - 4, v));
-
-    // origin (0,0) — orange
-    const [ox, oy] = toPixel(0, 0);
-    const cox = clampX(ox);
-    const coy = clampY(oy);
-    ctx.strokeStyle = '#1f2937';
-    ctx.lineWidth = 1;
-    ctx.beginPath();
-    ctx.moveTo(cox, 0);
-    ctx.lineTo(cox, height);
-    ctx.moveTo(0, coy);
-    ctx.lineTo(width, coy);
-    ctx.stroke();
-
-    ctx.fillStyle = '#f97316';
-    ctx.beginPath();
-    ctx.arc(cox, coy, 6, 0, Math.PI * 2);
-    ctx.fill();
-
-    // endstop indicators — fixed at the top corners rather than mapped
-    // through toPixel/toMm, since these represent switches mounted on the
-    // frame itself, not a point reachable on the drawing surface (there's
-    // no real mm position for them the way there is for origin/position/
-    // target). Left switch drawn top-left, right top-right — if that ends
-    // up visually backwards from the real hardware (same class of mirror
-    // mixup as the axis flip above), just swap which telemetry field feeds
-    // which corner. Field names are short (lend/rend — see the
-    // name-mapping comment above CAPS_PUBLISHES in esp32_polargraph.ino).
-    const leftTriggered = telemetry.lend === true;
-    const rightTriggered = telemetry.rend === true;
-
-    ctx.fillStyle = leftTriggered ? '#facc15' : '#374151';
-    ctx.beginPath();
-    ctx.arc(PAD, PAD, 5, 0, Math.PI * 2);
-    ctx.fill();
-
-    ctx.fillStyle = rightTriggered ? '#facc15' : '#374151';
-    ctx.beginPath();
-    ctx.arc(width - PAD, PAD, 5, 0, Math.PI * 2);
-    ctx.fill();
-
-    // current position — cyan
-    if (hasPosition) {
-      const [px, py] = toPixel(telemetry.x, telemetry.y);
-      ctx.fillStyle = '#22d3ee';
-      ctx.beginPath();
-      ctx.arc(clampX(px), clampY(py), 6, 0, Math.PI * 2);
-      ctx.fill();
-    }
-
-    // click target — green, cleared once reached (see effect below)
-    if (target) {
-      const [tx, ty] = toPixel(target.x, target.y);
-      ctx.fillStyle = '#22c55e';
-      ctx.beginPath();
-      ctx.arc(clampX(tx), clampY(ty), 6, 0, Math.PI * 2);
-      ctx.fill();
-    }
-
-    // active drawing job — polyline, one segment per pair of consecutive
-    // points, colored green if that segment's already been physically
-    // reached (job.reached) or red if it's still ahead. Both solar_path
-    // and text jobs stream one flat, continuously-drawn point list (see
-    // drawing.py's _run_job), so every segment is a real pen-down line —
-    // no gaps to skip.
-    if (job && job.points && job.points.length > 1) {
-      const pts = job.points.map(([x, y]) => toPixel(x, y).map((v, i) => (i === 0 ? clampX(v) : clampY(v))));
-      ctx.lineWidth = 2;
-      ctx.lineCap = 'round';
-      for (let i = 0; i < pts.length - 1; i++) {
-        ctx.strokeStyle = i < job.reached ? '#22c55e' : '#ef4444';
-        ctx.beginPath();
-        ctx.moveTo(pts[i][0], pts[i][1]);
-        ctx.lineTo(pts[i + 1][0], pts[i + 1][1]);
-        ctx.stroke();
-      }
-    }
-  }, [hasPosition, telemetry.x, telemetry.y, telemetry.lend, telemetry.rend, mapping, target, width, height, job]);
-
-  // Clears the target dot once the gondola's reported position is close
-  // enough to it — mirrors the firmware's own arrival check in
-  // updatePath() (totalDist < 0.2mm), just with a looser tolerance since
-  // this is only comparing telemetry snapshots, not live step counts.
-  useEffect(() => {
-    if (!target || !hasPosition) return;
-    const dx = telemetry.x - target.x;
-    const dy = telemetry.y - target.y;
-    if (Math.sqrt(dx * dx + dy * dy) < 3) {
-      setTarget(null);
-    }
-  }, [target, hasPosition, telemetry.x, telemetry.y]);
-
-  const handleCanvasClick = (e) => {
-    const canvas = canvasRef.current;
-    if (!canvas) return;
-    const rect = canvas.getBoundingClientRect();
-    // canvas's internal pixel buffer (width/height) can render at a
-    // different CSS size, so map the click through the actual displayed
-    // rect rather than assuming a 1:1 pixel match.
-    const px = ((e.clientX - rect.left) / rect.width) * width;
-    const py = ((e.clientY - rect.top) / rect.height) * height;
-    let [x, y] = mapping.toMm(px, py);
-
-    // The canvas element is padded (PAD px of margin) beyond the actual
-    // motorDist x motorY working rectangle so the origin/edge dots aren't
-    // drawn flush against the border — meaning a click can land in that
-    // margin and produce an mm target physically outside the rig's real
-    // travel. An open-loop stepper has no limit switches or encoders, so
-    // asking it to go further than the strings can physically reach
-    // doesn't error, it just stalls and silently loses steps, permanently
-    // corrupting curX/curY (derived purely from commanded step counts)
-    // until the next ZERO. Clamping here is what actually prevents that,
-    // not just a cosmetic canvas-bounds nicety.
-    if (motorY && motorDist) {
-      x = Math.max(-motorDist / 2, Math.min(motorDist / 2, x));
-      y = Math.max(0, Math.min(motorY, y));
-    }
-
-    setTarget({ x, y });
-    sendCommand(node.device_id, 'MOVE_ABS', { x, y });
+  const cancel = () => {
+    f.drop(k);
+    setText(null);
   };
 
   return (
-    <div className="app device-page">
+    <label className={`pg-field${f.isPending(k) ? ' pending' : ''}${bad ? ' bad' : ''}`} title={p.help || ''}>
+      <span>{label || p.label}</span>
+      {p.options ? (
+        <select value={f.cfg[k]} onChange={(e) => f.save({ [k]: Number(e.target.value) })}>
+          {p.options.map(([v, name]) => <option key={v} value={v}>{name}</option>)}
+        </select>
+      ) : (
+        <input
+          type="text"
+          inputMode="decimal"
+          value={text ?? String(round(f.cfg[k]))}
+          onChange={(e) => change(e.target.value)}
+          onBlur={finish}
+          onKeyDown={(e) => {
+            if (e.key === 'Enter') e.currentTarget.blur();
+            else if (e.key === 'Escape') { e.stopPropagation(); cancel(); }
+          }}
+        />
+      )}
+      <em>{bad ? `${p.min} to ${p.max}` : p.unit || ''}</em>
+    </label>
+  );
+}
+
+function Slide({ f, k, min, max, step, show }) {
+  const p = PARAMS[k];
+  const commit = () => f.isPending(k) && f.save({ [k]: f.cfg[k] });
+  return (
+    <label className={`pg-slide${f.isPending(k) ? ' pending' : ''}`} title={p.help || ''}>
+      <span>{p.label}</span>
+      <input
+        type="range"
+        min={min ?? p.min}
+        max={max ?? p.max}
+        step={step ?? p.step}
+        value={f.cfg[k]}
+        onChange={(e) => f.edit(k, Number(e.target.value))}
+        onPointerUp={commit}
+        onKeyUp={commit}
+        onBlur={commit}
+      />
+      <b>{show ? show(f.cfg[k]) : `${round(f.cfg[k])} ${p.unit || ''}`}</b>
+    </label>
+  );
+}
+
+function Panel({ title, note, open, children }) {
+  return (
+    <details className="pg-panel" open={open}>
+      <summary>{title}{note && <span className="pg-note">{note}</span>}</summary>
+      {children}
+    </details>
+  );
+}
+
+// Moves while it's held down. The command is repeated all the time it's held, and the device stops by
+// itself when the repeats stop coming: losing the connection can't leave a motor running.
+function Hold({ l, r, onJog, disabled, children, title }) {
+  const timer = useRef(null);
+  const stop = useCallback(() => {
+    if (!timer.current) return;
+    clearInterval(timer.current);
+    timer.current = null;
+    onJog(0, 0);
+  }, [onJog]);
+  const start = (e) => {
+    if (disabled || timer.current) return;
+    e.currentTarget.setPointerCapture(e.pointerId);
+    onJog(l, r);
+    timer.current = setInterval(() => onJog(l, r), JOG_EVERY_MS);
+  };
+  useEffect(() => {
+    if (disabled) stop();
+    window.addEventListener('blur', stop);
+    return () => {
+      window.removeEventListener('blur', stop);
+      stop();
+    };
+  }, [disabled, stop]);
+  return (
+    <button className="jog-btn" disabled={disabled} title={title} onPointerDown={start} onPointerUp={stop}
+      onPointerCancel={stop} onLostPointerCapture={stop} onContextMenu={(e) => e.preventDefault()}>
+      {children}
+    </button>
+  );
+}
+
+// ── simulation, only in this page ─────────────────────────────────────────
+function useSim({ cfg, g, line, on, playing, rate, drawRef }) {
+  const ref = useRef(null);
+  const [view, setView] = useState(null);
+  const [round_, setRound] = useState(0);
+
+  useEffect(() => {
+    ref.current = on ? createSim(cfg, g, line) : null;
+    drawRef.current?.();
+  }, [on, cfg, g, line, round_, drawRef]);
+
+  useEffect(() => {
+    if (!on || !playing) return undefined;
+    let raf;
+    let last = null;
+    let shown = 0;
+    const loop = (now) => {
+      const sim = ref.current;
+      if (sim) {
+        sim.step(last === null ? 0 : (Math.min(now - last, 200) / 1000) * rate);
+        drawRef.current?.();
+        if (now - shown > 120) {
+          shown = now;
+          setView({ st: sim.st, t: sim.t, pr: sim.pr, wait: sim.wait, n: sim.lines, log: sim.log.slice(0, 5) });
+        }
+      }
+      last = now;
+      raf = requestAnimationFrame(loop);
+    };
+    raf = requestAnimationFrame(loop);
+    return () => cancelAnimationFrame(raf);
+  }, [on, playing, rate, drawRef]);
+
+  return { ref, view: on ? view : null, restart: () => setRound((n) => n + 1) };
+}
+
+// ── page ──────────────────────────────────────────────────────────────────
+export default function PolargraphPage({ node, sendCommand, drawText, cancelDrawing, error }) {
+  const id = node.device_id;
+  const tele = node.telemetry || {};
+  const caps = (node.capabilities && node.capabilities.subscribes) || [];
+  // Telemetry keeps its last values when the device goes away, so everything asks `online` too
+  const known = caps.includes('MODE'); // the firmware this page is for
+  const ready = node.online && known;
+  const estop = ready && !!tele.es;
+  const mode = ready ? tele.mode : null;
+  const testing = mode === 'test' && !estop;
+  const job = node.job;
+  const still = testing && !tele.busy && !job;
+
+  const f = useSettings(node, ready, sendCommand);
+  const { cfg } = f;
+  const g = useMemo(() => geometry(cfg, tele.rel || 0), [cfg, tele.rel]);
+
+  const [now, setNow] = useState(() => Date.now());
+  useEffect(() => {
+    const t = setInterval(() => setNow(Date.now()), 10000);
+    return () => clearInterval(t);
+  }, []);
+  const today = todayNumber(cfg, now);
+
+  // ── simulation ──
+  const [simOn, setSimOn] = useState(false);
+  const [playing, setPlaying] = useState(true);
+  const [ratePos, setRatePos] = useState(50);
+  const rate = Math.max(1, Math.round(10 ** ((ratePos / 100) * 3.3))); // 1× .. 2000×
+  const [simDate, setSimDate] = useState('');
+  const day = simOn && simDate ? dayNumberFromISO(simDate) : today;
+  const line = useMemo(() => sunLine(cfg, g, day), [cfg, g, day]);
+  const time = useMemo(() => estimate(cfg, g, line), [cfg, g, line]);
+  const drawRef = useRef(null);
+  const sim = useSim({ cfg, g, line, on: simOn, playing, rate, drawRef });
+
+  // ── commands ──
+  const send = useCallback((cmd, params = {}) => sendCommand(id, cmd, params), [id, sendCommand]);
+  const jog = useCallback((l, r) => send('JOG', { l, r }), [send]);
+  const setClock = useCallback(() => send('TIME', { t: Math.floor(Date.now() / 1000) }), [send]);
+  const setMode = (m) => {
+    if (m === 'live' || m === 'sim') setClock(); // in case nothing else has told it the date
+    send('MODE', { m });
+  };
+  const brake = useCallback(() => {
+    send('ESTOP');
+    if (job) cancelDrawing(id);
+  }, [send, job, cancelDrawing, id]);
+
+  // Esc is the emergency stop too (except while typing in a setting, where it undoes the edit)
+  useEffect(() => {
+    const onKey = (e) => e.key === 'Escape' && ready && brake();
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, [ready, brake]);
+
+  // ── what to show ──
+  const hasPos = node.online && typeof tele.x === 'number' && typeof tele.y === 'number';
+  const [target, setTarget] = useState(null);
+  const arrived = target && hasPos && Math.hypot(tele.x - target.x, tele.y - target.y) < 3;
+  const progress = ready && (mode === 'live' || mode === 'sim') && ['draw', 'penup'].includes(tele.st) ? tele.pr || 0 : 0;
+  const scene = useMemo(() => ({
+    cfg,
+    g,
+    line,
+    showYear: cfg.fit === 0,
+    progress,
+    pos: hasPos && known ? { x: tele.x, y: tele.y, pen: !!tele.pen, virtual: mode === 'sim' } : null,
+    endstops: [node.online && !!tele.lend, node.online && !!tele.rend],
+    target: arrived ? null : target,
+    job,
+  }), [cfg, g, line, progress, hasPos, known, tele.x, tele.y, tele.pen, mode, node.online, tele.lend, tele.rend, arrived, target, job]);
+
+  const pick = ({ x, y }) => {
+    if (!reachable(g, x, y)) return;
+    setTarget({ x, y });
+    send('MOVE_ABS', { x: round(x), y: round(y) });
+  };
+
+  // ── test panel state ──
+  const [step, setStep] = useState(10);
+  const [withPen, setWithPen] = useState(false);
+  const [size, setSize] = useState(200);
+  const [text, setText] = useState('hola');
+  const [letters, setLetters] = useState(150);
+  const [drop, setDrop] = useState('');
+  const [feed, setFeed] = useState({ side: 'l', mm: 300, measured: '' });
+
+  const move = (dx, dy) => {
+    setTarget(null);
+    send('MOVE_REL', { x: dx * step, y: dy * step });
+  };
+  const draw = (what) => send('DRAW', { what, size: Number(size) || 200, pen: withPen });
+
+  const cords = hasPos ? toCords(g, tele.x, tele.y) : null;
+  const pendingCount = Object.keys(f.pending).filter(f.isPending).length;
+  const deviceToday = tele.t ? Math.floor((tele.t + cfg.tz * 3600) / 86400) : null;
+  const measuredFeed = Number(String(feed.measured).replace(',', '.'));
+  const spKey = feed.side === 'l' ? 'spl' : 'spr';
+
+  // ── things worth telling ──
+  const notices = [];
+  if (node.online && !known) notices.push('This device runs the old polargraph firmware. The page works as a simulation until esp32_polargraph is flashed.');
+  if (g.error) notices.push(g.error);
+  if (cfg.rl === DEFAULTS.rl && cfg.rr === DEFAULTS.rr) notices.push('The radii are still the factory guess. Measure them (Body, below), everything else depends on them.');
+  if (ready && tele.err) notices.push(`The device says: ${tele.err}`);
+  if (ready && tele.guess) notices.push('The device doesn\'t know the time, it is using the last date it remembers.');
+  if (ready && deviceToday !== null && deviceToday !== today) notices.push(`The device's date (${isoFromDayNumber(deviceToday)}) is not today's.`);
+  if (line.runs.length && line.points.some((p) => !p[2])) notices.push('Part of the line falls in the dead zone and won\'t be drawn (dashed red).');
+  if (!g.error && !line.sun) notices.push('The sun doesn\'t rise on this day here, there is nothing to draw.');
+  if (ready && mode === 'live' && tele.k > 0 && !pendingCount && !simOn && line.k > 0 && Math.abs(tele.k - line.k) > 0.02 * line.k) {
+    notices.push(`The device is drawing at ${tele.k} mm/°, this page expected ${line.k.toFixed(2)}: it started the line before a setting changed, or firmware and page don't match.`);
+  }
+
+  return (
+    <div className="app device-page pg-page">
       <Link className="back-link" to="/devices">&larr; Back to devices</Link>
 
-      <header className="header">
-        <div>
-          <h2>Polargraph <span className="device-id">{node.device_id}</span></h2>
-          <div className={`status-badge ${node.online ? 'connected' : 'disconnected'}`}>
-            {node.online ? 'Online' : 'Offline'}
-          </div>
+      <header className="pg-bar">
+        <div className="pg-title">
+          <h2>Polargraph <span className="device-id">{id}</span></h2>
+          <div className={`status-badge ${node.online ? 'connected' : 'disconnected'}`}>{node.online ? 'Online' : 'Offline'}</div>
         </div>
+        <div className="pg-modes" role="group" aria-label="mode">
+          {MODES.map(([m, name, title]) => (
+            <button key={m} className={`pg-mode ${m}${mode === m && !estop ? ' on' : ''}`} title={title}
+              disabled={!ready || estop} onClick={() => setMode(m)}>
+              {name}
+            </button>
+          ))}
+        </div>
+        {estop ? (
+          <button className="pg-estop release" onClick={() => send('RESET')}>RELEASE</button>
+        ) : (
+          <button className="pg-estop" disabled={!ready} onClick={brake} title="Stops everything at once. Esc does the same.">
+            EMERGENCY STOP
+          </button>
+        )}
       </header>
 
-      {!isDrawing && (
-        <div className="scale-control">
-          <label htmlFor="solar-scale">Solar line scale</label>
-          <input
-            id="solar-scale"
-            type="range"
-            min="0.1"
-            max="1"
-            step="0.05"
-            value={solarScale}
-            onChange={(e) => setSolarScale(parseFloat(e.target.value))}
-          />
-          <span className="scale-value">{solarScale.toFixed(2)}</span>
-        </div>
-      )}
-
-      {!isDrawing && (
-        <div className="date-control">
-          <input
-            id="use-custom-date"
-            type="checkbox"
-            checked={useCustomDate}
-            onChange={(e) => setUseCustomDate(e.target.checked)}
-          />
-          <label htmlFor="use-custom-date">Use date</label>
-          <input
-            id="solar-date"
-            type="date"
-            value={drawDate}
-            disabled={!useCustomDate}
-            onChange={(e) => setDrawDate(e.target.value)}
-          />
-        </div>
-      )}
-
       {error && <div className="error-banner">{error}</div>}
+      {notices.map((n) => <div key={n} className="pg-notice">{n}</div>)}
 
-      {!isDrawing && (
-        <div className="text-control">
-          <input
-            id="write-text"
-            type="text"
-            placeholder="text to write, starting from current position"
-            value={writeText}
-            onChange={(e) => setWriteText(e.target.value)}
-          />
-          <label htmlFor="letter-height">height</label>
-          <input
-            id="letter-height"
-            type="number"
-            min="1"
-            step="5"
-            value={letterHeight}
-            onChange={(e) => setLetterHeight(parseFloat(e.target.value) || 1)}
-          />
-          <span className="scale-value">mm</span>
-          <button
-            className="jog-btn set-home-btn"
-            disabled={!writeText.trim()}
-            onClick={() => drawText(node.device_id, writeText, letterHeight)}
-          >
-            WRITE TEXT
-          </button>
+      <div className="pg-layout">
+        <div className="pg-stage">
+          <div className="pg-status">
+            <b className={`pg-led ${estop ? 'bad' : mode || 'off'}`} />
+            <span>
+              {!node.online ? 'Offline' : !known ? 'Old firmware'
+                : `${estop ? '' : `${MODES.find(([m]) => m === mode)?.[1] ?? ''} · `}${describe(tele.st, tele)}`}
+            </span>
+            {ready && !tele.kn && !estop && <span className="pg-warn">doesn't know where it is, home it</span>}
+            {ready && (mode === 'live' || mode === 'sim') && <span>{tele.n || 0} lines done</span>}
+            {job && <span>Writing text, {job.reached}/{job.total}</span>}
+          </div>
+
+          <PolargraphStage scene={scene} simRef={sim.ref} simOn={simOn} drawRef={drawRef}
+            pickable={still && !!tele.kn && !simOn} onPick={pick} />
+
+          <div className="pg-sim">
+            <button className={`jog-btn${simOn ? ' active' : ''}`} onClick={() => { setSimOn(!simOn); setPlaying(true); }}
+              title="Plays what LIVE would do, here in the page. Nothing moves.">
+              {simOn ? 'Simulation on' : 'Simulate live'}
+            </button>
+            {simOn && (
+              <>
+                <button className="jog-btn" onClick={() => setPlaying(!playing)}>{playing ? 'Pause' : 'Play'}</button>
+                <button className="jog-btn" onClick={() => { sim.restart(); setPlaying(true); }}>Restart</button>
+                <label className="pg-inline">speed
+                  <input type="range" min={0} max={100} value={ratePos} onChange={(e) => setRatePos(Number(e.target.value))} />
+                  <b>{rate}×</b>
+                </label>
+                <label className="pg-inline">day
+                  <input type="date" value={simDate || isoFromDayNumber(today)} onChange={(e) => setSimDate(e.target.value)} />
+                  {simDate && <button className="pg-link" onClick={() => setSimDate('')}>today</button>}
+                </label>
+              </>
+            )}
+          </div>
+          {simOn && sim.view && (
+            <div className="pg-simlog">
+              <span><b>{mmss(sim.view.t)}</b> · {describe(sim.view.st, sim.view)} · {sim.view.n} lines</span>
+              {sim.view.log.map((l) => <span key={`${l.t}${l.text}`} className="dim">{mmss(l.t)} {l.text}</span>)}
+            </div>
+          )}
+
+          <dl className="pg-facts">
+            <div><dt>Position</dt><dd>{hasPos && known ? `${tele.x.toFixed(1)}, ${tele.y.toFixed(1)}` : '-'}</dd></div>
+            <div><dt>Cords</dt><dd>{cords && known ? `${cords[0].toFixed(0)} / ${cords[1].toFixed(0)} mm` : '-'}</dd></div>
+            <div><dt>Pen</dt><dd>{ready ? (tele.pen ? 'down' : 'up') : '-'}</dd></div>
+            <div title="How far off each motor was when it last touched its endstop: steps lost since the time before.">
+              <dt>Lost at last homing</dt><dd>{ready && typeof tele.dl === 'number' ? `${tele.dl} / ${tele.dr} mm` : '-'}</dd>
+            </div>
+            <div><dt>Sunrise, sunset</dt><dd>{line.sun ? `${clock(line.sun.rise, cfg.tz)}, ${clock(line.sun.set, cfg.tz)}` : '-'}</dd></div>
+            <div><dt>Highest</dt><dd>{line.sun ? `${line.sun.maxEl.toFixed(1)}°, ${line.sun.north ? 'north' : 'south'}` : '-'}</dd></div>
+            <div><dt>Line</dt><dd>{line.length ? `${(line.length / 1000).toFixed(2)} m, ${line.k.toFixed(2)} mm/°` : '-'}</dd></div>
+            <div title="From the start of one line to the start of the next: homing, travel, pen, drawing and waiting.">
+              <dt>Drawing, whole cycle</dt><dd>{time ? `${mmss(time.draw)}, ${mmss(time.cycle)}` : '-'}</dd>
+            </div>
+            <div><dt>In 8 hours</dt><dd>{time && time.cycle ? `≈ ${Math.floor((8 * 3600) / time.cycle)} lines` : '-'}</dd></div>
+          </dl>
         </div>
-      )}
 
-      <div className="canvas-toolbar">
-        <button
-          className="jog-btn set-home-btn"
-          title="Jog the gondola to your fixed reference point (top-middle) first, then click this"
-          onClick={() => sendCommand(node.device_id, 'ZERO', {})}
-        >
-          SET HOME
-        </button>
-        {isDrawing ? (
-          <button className="jog-btn halt-btn set-home-btn" onClick={() => cancelDrawing(node.device_id)}>
-            CANCEL DRAWING
-          </button>
-        ) : (
-          <button
-            className="jog-btn set-home-btn"
-            onClick={() => drawSolarPath(node.device_id, solarScale, useCustomDate ? drawDate : null)}
-          >
-            DRAW SOLAR LINE
-          </button>
-        )}
-      </div>
+        <div className="pg-side">
+          {pendingCount > 0 && (
+            <div className="pg-unsaved">
+              <span>{pendingCount} {pendingCount === 1 ? 'setting isn\'t' : 'settings aren\'t'} on the device{ready ? '' : ' (it\'s not connected)'}</span>
+              <button className="jog-btn" disabled={!ready} onClick={f.sendAll}>Send</button>
+              <button className="jog-btn" onClick={f.discard}>Discard</button>
+            </div>
+          )}
 
-      {job && (
-        <div className="job-status">
-          {job.status === 'running'
-            ? `${job.kind === 'text' ? 'Writing text' : 'Drawing solar path'} — ${job.reached}/${job.total} points reached`
-            : job.kind === 'text' ? 'Writing complete' : 'Drawing complete'}
+          <Panel title="Live" open>
+            <Slide f={f} k="wait" max={120} show={(v) => (v >= 60 ? `${round(v / 60)} h` : `${v} min`)} />
+            <Slide f={f} k="speed" max={20} />
+            <Slide f={f} k="travel" max={20} />
+            <Field f={f} k="rehome" />
+            <Field f={f} k="boot" />
+            <Field f={f} k="simx" />
+            <p className="dim">
+              Live goes home, to the start of the line, pen down, draws, pen up, waits and starts again. If
+              something interrupts it, it homes and starts that line over. If the power goes while it's in
+              Live, it goes back to Live on its own. An emergency stop doesn't.
+            </p>
+          </Panel>
+
+          <Panel title="Sun line" open note={line.sun ? isoFromDayNumber(day) : ''}>
+            <div className="pg-fields">
+              <Field f={f} k="lat" />
+              <Field f={f} k="lon" />
+              <Field f={f} k="tz" />
+              <Field f={f} k="cx" />
+            </div>
+            <Slide f={f} k="scale" show={(v) => `${Math.round(v * 100)}%`} />
+            <Slide f={f} k="asp" show={(v) => `${v.toFixed(2)} : 1`} />
+            <Field f={f} k="fit" />
+            <Field f={f} k="face" />
+            <Field f={f} k="mir" />
+          </Panel>
+
+          <Panel title="Bottom and edges" open>
+            <div className="pg-row">
+              <Field f={f} k="bottom" />
+              <button className="jog-btn" disabled={!still || !tele.kn} onClick={() => send('SET_BOTTOM')}
+                title="Saves where the pen is now as the lowest it may go">
+                Set bottom here
+              </button>
+            </div>
+            <div className="pg-fields">
+              <Field f={f} k="side" />
+              <Field f={f} k="clr" />
+            </div>
+            <p className="dim">
+              To find it: Test, unwind both motors until the pen is as low as you want, Set bottom here. Then
+              run the Frame test: the bottom corners are the furthest each cord has to reach.
+              {ready && tele.rel > 0 && ` The switches let go ${tele.rel} mm after touching.`}
+            </p>
+          </Panel>
+
+          <Panel title="Test" open={testing || undefined} note={ready && mode !== 'test' ? 'switch to Test first' : ''}>
+            <div className="pg-row">
+              <button className="jog-btn" disabled={!still} onClick={() => send('HOME')} title="Winds both motors up to their endstops">Home</button>
+              <button className="jog-btn" disabled={!still} onClick={() => send('ZERO')}
+                title="Only if the endstops don't work: says that right now both cords are exactly at their radius">
+                It's at home now
+              </button>
+              <button className="jog-btn halt-btn" disabled={!testing} onClick={() => { send('HALT'); if (job) cancelDrawing(id); }}>Halt</button>
+              <button className="jog-btn" disabled={!(still || estop)} onClick={() => send('OFF')} title="Cuts the power to the motors, to move it by hand. It has to be homed after.">Motors off</button>
+            </div>
+
+            <h4>Motors, while held</h4>
+            <div className="pg-motors">
+              <Hold l={1} r={0} onJog={jog} disabled={!testing}>L wind ↑</Hold>
+              <Hold l={1} r={1} onJog={jog} disabled={!testing}>both ↑</Hold>
+              <Hold l={0} r={1} onJog={jog} disabled={!testing}>R wind ↑</Hold>
+              <Hold l={-1} r={0} onJog={jog} disabled={!testing}>L unwind ↓</Hold>
+              <Hold l={-1} r={-1} onJog={jog} disabled={!testing}>both ↓</Hold>
+              <Hold l={0} r={-1} onJog={jog} disabled={!testing}>R unwind ↓</Hold>
+            </div>
+            <p className="dim">Left and right as seen from the front. If the wrong one moves, or the wrong way, fix it in Motors.</p>
+
+            <h4>Gondola</h4>
+            <div className="pg-row">
+              <div className="pg-pad">
+                <button className="jog-btn" style={{ gridArea: 'u' }} disabled={!still || !tele.kn} onClick={() => move(0, -1)}>↑</button>
+                <button className="jog-btn" style={{ gridArea: 'l' }} disabled={!still || !tele.kn} onClick={() => move(-1, 0)}>←</button>
+                <button className="jog-btn" style={{ gridArea: 'r' }} disabled={!still || !tele.kn} onClick={() => move(1, 0)}>→</button>
+                <button className="jog-btn" style={{ gridArea: 'd' }} disabled={!still || !tele.kn} onClick={() => move(0, 1)}>↓</button>
+              </div>
+              <div className="pg-steps">
+                {STEPS.map((s) => (
+                  <button key={s} className={`jog-btn${step === s ? ' active' : ''}`} onClick={() => setStep(s)}>{s} mm</button>
+                ))}
+              </div>
+            </div>
+
+            <h4>Pen</h4>
+            <div className="pg-row">
+              <button className={`jog-btn${ready && !tele.pen ? ' active' : ''}`} disabled={!still} onClick={() => send('PEN', { down: false })}>Up</button>
+              <button className={`jog-btn${ready && tele.pen ? ' active' : ''}`} disabled={!still} onClick={() => send('PEN', { down: true })}>Down</button>
+              <button className="jog-btn" disabled={!still} title="A position in between, to fit the pen in its holder"
+                onClick={() => send('PEN', { pos: Math.round(cfg.up + (cfg.down - cfg.up) * 0.28) })}>
+                Fit the pen
+              </button>
+            </div>
+
+            <h4>Try a drawing</h4>
+            <div className="pg-row">
+              <label className="pg-inline"><input type="checkbox" checked={withPen} onChange={(e) => setWithPen(e.target.checked)} /> with the pen down</label>
+            </div>
+            <div className="pg-row">
+              <button className="jog-btn" disabled={!still || !tele.kn} onClick={() => draw('sun')}>Today's line, once</button>
+              <button className="jog-btn" disabled={!still || !tele.kn} onClick={() => draw('frame')} title="All around the space it can draw on">Frame</button>
+            </div>
+            <div className="pg-row">
+              <button className="jog-btn" disabled={!still || !tele.kn} onClick={() => draw('square')}>Square</button>
+              <button className="jog-btn" disabled={!still || !tele.kn} onClick={() => draw('cross')}>Cross</button>
+              <label className="pg-inline">of <input type="number" min="20" step="10" value={size} onChange={(e) => setSize(e.target.value)} /> mm, around the pen</label>
+            </div>
+            <p className="dim">
+              Proportions: draw a 400 mm cross low in the middle and measure both arms. Both wrong by the same
+              amount: steps/mm. One longer than the other: radii or motor distance. Curved: radii.
+            </p>
+
+            <h4>Write</h4>
+            <div className="pg-row">
+              <input type="text" value={text} onChange={(e) => setText(e.target.value)} placeholder="starts where the pen is" />
+              <label className="pg-inline"><input type="number" min="1" step="5" value={letters} onChange={(e) => setLetters(parseFloat(e.target.value) || 1)} /> mm</label>
+              {job
+                ? <button className="jog-btn halt-btn" onClick={() => cancelDrawing(id)}>Cancel</button>
+                : <button className="jog-btn" disabled={!still || !tele.kn || !text.trim()} onClick={() => drawText(id, text, letters)}>Write</button>}
+            </div>
+          </Panel>
+
+          <Panel title="Body" note="measure these">
+            <div className="pg-fields">
+              <Field f={f} k="D" />
+              <Field f={f} k="w" />
+              <Field f={f} k="h" />
+              <span />
+              <Field f={f} k="rl" />
+              <Field f={f} k="rr" />
+            </div>
+            <div className="pg-row">
+              <label className="pg-inline">or: at home, the cord ties are
+                <input type="text" inputMode="decimal" value={drop} onChange={(e) => setDrop(e.target.value)} placeholder="mm" style={{ width: 60 }} />
+                mm below the motors
+              </label>
+              <button className="jog-btn" disabled={!(Number(drop) > 0)}
+                onClick={() => {
+                  const r = Math.round(radiusFromDrop(cfg, Number(drop)) * 10) / 10;
+                  f.save({ rl: r, rr: r });
+                  setDrop('');
+                }}>
+                Set both radii
+              </button>
+            </div>
+            <p className="dim">
+              With these, home is {Math.round(g.y0)} mm below the motors
+              {!g.error && `, ${Math.round(Math.abs(g.De / 2 - g.x0)) === 0 ? 'centred' : `${Math.round(Math.abs(g.De / 2 - g.x0))} mm to the ${g.x0 < g.De / 2 ? 'left' : 'right'}`}`}.
+              Press Home and check it with a tape.
+            </p>
+          </Panel>
+
+          <Panel title="Motors">
+            <div className="pg-fields">
+              <Field f={f} k="spl" />
+              <Field f={f} k="spr" />
+              <Field f={f} k="rate" />
+              <Field f={f} k="jog" />
+              <Field f={f} k="acc" />
+              <Field f={f} k="hold" />
+              <Field f={f} k="dirl" />
+              <Field f={f} k="dirr" />
+            </div>
+            <Field f={f} k="swap" />
+            <h4>Calibrate steps/mm</h4>
+            <div className="pg-row">
+              <select value={feed.side} onChange={(e) => setFeed({ ...feed, side: e.target.value })}>
+                <option value="l">left cord</option>
+                <option value="r">right cord</option>
+              </select>
+              <label className="pg-inline"><input type="number" min="10" step="10" value={feed.mm} onChange={(e) => setFeed({ ...feed, mm: Number(e.target.value) })} /> mm</label>
+              <button className="jog-btn" disabled={!still} onClick={() => send('FEED', { side: feed.side, mm: feed.mm })}>Let out</button>
+              <button className="jog-btn" disabled={!still} onClick={() => send('FEED', { side: feed.side, mm: -feed.mm })}>Take in</button>
+            </div>
+            <div className="pg-row">
+              <label className="pg-inline">it really was
+                <input type="text" inputMode="decimal" value={feed.measured} onChange={(e) => setFeed({ ...feed, measured: e.target.value })} style={{ width: 60 }} /> mm
+              </label>
+              <button className="jog-btn" disabled={!(measuredFeed > 0 && feed.mm > 0)}
+                onClick={() => {
+                  f.save({ [spKey]: Math.round(cfg[spKey] * (feed.mm / measuredFeed) * 1000) / 1000 });
+                  setFeed({ ...feed, measured: '' });
+                }}>
+                Correct {PARAMS[spKey].label.toLowerCase()}
+              </button>
+            </div>
+            <p className="dim">Mark the cord at the spool, let some out, measure how far the mark went. Longer is better, 300 mm or more.</p>
+          </Panel>
+
+          <Panel title="Pen">
+            <div className="pg-fields">
+              <Field f={f} k="up" />
+              <Field f={f} k="down" />
+              <Field f={f} k="penms" />
+            </div>
+          </Panel>
+
+          <Panel title="Raw commands">
+            <CommandPanel deviceId={id} capabilities={caps.filter((c) => !known || !HANDLED.includes(c))} onCommand={sendCommand} />
+            <p className="dim">
+              temp {typeof tele.temp === 'number' ? `${tele.temp.toFixed(0)} °C` : '-'} · wifi {tele.wifi_rssi ?? '-'} dBm ·
+              device clock {tele.t ? `${isoFromDayNumber(deviceToday)} ${clock(tele.t, cfg.tz)}` : '-'}{' '}
+              <button className="pg-link" disabled={!ready} onClick={setClock}>set it</button>
+            </p>
+          </Panel>
         </div>
-      )}
-
-      <div className="canvas-wrap">
-        <canvas
-          ref={canvasRef}
-          className="polargraph-canvas"
-          width={width}
-          height={height}
-          onClick={handleCanvasClick}
-          title="Click to send the gondola here"
-        />
-      </div>
-
-      <div className="jog-controls">
-        <button className={`jog-btn ${windL === 1 ? 'active' : ''}`} onClick={() => jogL(1)}>LW</button>
-        <button className={`jog-btn ${windL === -1 ? 'active' : ''}`} onClick={() => jogL(-1)}>LU</button>
-        <button className="jog-btn halt-btn" onClick={haltJog}>HALT</button>
-        <button className={`jog-btn ${windR === -1 ? 'active' : ''}`} onClick={() => jogR(-1)}>RU</button>
-        <button className={`jog-btn ${windR === 1 ? 'active' : ''}`} onClick={() => jogR(1)}>RW</button>
-      </div>
-
-      <div className="servo-control">
-        <button
-          className={`jog-btn servo-toggle-btn ${isWriting ? 'active' : ''}`}
-          onClick={() => sendCommand(node.device_id, 'SERVO_SET', { pos: isWriting ? 0 : 1000 })}
-        >
-          {isWriting ? 'WRITING' : 'PEN UP'}
-        </button>
-        <button
-          className="jog-btn servo-toggle-btn"
-          onClick={() => sendCommand(node.device_id, 'SERVO_SET', { pos: PEN_CAL_POS })}
-        >
-          PEN CAL
-        </button>
-      </div>
-
-      <div className="scale-control">
-        <label htmlFor="motor-y-steps">Height (steps)</label>
-        <input
-          id="motor-y-steps"
-          type="number"
-          min="1"
-          step="1"
-          value={motorYStepsInput}
-          onChange={(e) => setMotorYStepsInput(e.target.value)}
-          title="Physical drop height of this installation, in raw steps — wind down to the real bottom, read the step count off HERE, save it. Independent of stepsPerMm calibration; survives reboot."
-        />
-        <button
-          className="jog-btn set-home-btn"
-          disabled={!motorYStepsInput || Number(motorYStepsInput) <= 0}
-          onClick={() => sendCommand(node.device_id, 'SET_MOTOR_Y', { steps: parseInt(motorYStepsInput, 10) })}
-        >
-          SET HEIGHT
-        </button>
-        {motorYSteps !== null && <span className="scale-value">current: {motorYSteps}</span>}
-        <button
-          className="jog-btn set-home-btn"
-          disabled={!hasPosition}
-          title="Jog to whichever bottom corner is hardest for that side's motor first (NOT the middle — see below), then click this to save the current position as the bottom limit."
-          onClick={() => {
-            sendCommand(node.device_id, 'SET_BOTTOM', {});
-            setMotorYStepsSynced(false);  // re-sync the steps field from the device's new announced value once it arrives
-          }}
-        >
-          SET BOTTOM HERE
-        </button>
-      </div>
-      <div className="job-status">
-        Jog to a bottom CORNER (not the middle — it's not the worst case for either motor) before SET BOTTOM HERE.
-      </div>
-
-      <CommandPanel deviceId={node.device_id} capabilities={caps.subscribes} onCommand={sendCommand} />
-
-      <div className="position-readout">
-        <span><span className="dot-swatch origin-swatch" /> origin: 0, 0</span>
-        <span>
-          <span className="dot-swatch position-swatch" /> position:{' '}
-          {hasPosition ? `${telemetry.x.toFixed(1)}, ${telemetry.y.toFixed(1)}` : 'not calibrated'}
-        </span>
-        {target && (
-          <span>
-            <span className="dot-swatch target-swatch" /> target: {target.x.toFixed(1)}, {target.y.toFixed(1)}
-          </span>
-        )}
       </div>
     </div>
   );

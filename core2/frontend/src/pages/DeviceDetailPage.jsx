@@ -3,7 +3,7 @@ import { Link } from 'react-router-dom';
 import DevicePage from './devices/devicePages';
 
 // deviceId comes from DevicesPage (reading ?id=... off the URL).
-export default function DeviceDetailPage({ devices, sendCommand, drawSolarPath, drawText, cancelDrawing, uploadAudio, error, deviceId }) {
+export default function DeviceDetailPage({ devices, sendCommand, drawText, cancelDrawing, uploadAudio, error, deviceId }) {
   const node = devices[deviceId];
 
   if (!node) {
@@ -19,7 +19,6 @@ export default function DeviceDetailPage({ devices, sendCommand, drawSolarPath, 
     <DevicePage
       node={node}
       sendCommand={sendCommand}
-      drawSolarPath={drawSolarPath}
       drawText={drawText}
       cancelDrawing={cancelDrawing}
       uploadAudio={uploadAudio}

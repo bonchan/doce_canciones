@@ -132,21 +132,6 @@ def upload_audio(device_id: str, file: UploadFile = File(...)):
     return {"status": "ok", "url": url}
 
 
-@router.post("/api/devices/{device_id}/draw/solar_path", dependencies=[Depends(require_api_key)])
-async def draw_solar_path(device_id: str, scale: float = 1.0, date: Optional[str] = None):
-    # async on purpose — schedules a background asyncio task, which needs to
-    # happen on the event loop's own thread (see drawing.py docstring).
-    # scale=1 (default) fills the full working rectangle; e.g. scale=0.5
-    # draws the same shape at half size, centered in the same frame.
-    # date ("YYYY-MM-DD"), if present, traces that day's sun path instead
-    # of today's — omit it (or send nothing) to use today.
-    try:
-        await drawing.start_solar_path_job(device_id, scale=scale, date=date)
-    except drawing.DrawingError as e:
-        raise HTTPException(409, str(e))
-    return {"status": "ok"}
-
-
 @router.post("/api/devices/{device_id}/draw/cancel", dependencies=[Depends(require_api_key)])
 async def cancel_draw(device_id: str):
     drawing.cancel_job(device_id)
@@ -160,8 +145,8 @@ async def draw_text(
     letter_height_mm: float = text_path.DEFAULT_LETTER_HEIGHT_MM,
     font: str = text_path.DEFAULT_FONT,
 ):
-    # async on purpose — same reason as draw_solar_path (schedules a
-    # background asyncio task on the event loop's own thread).
+    # async on purpose — schedules a background asyncio task, which needs to
+    # happen on the event loop's own thread.
     # Starts wherever the gondola currently is, not a fixed frame — see
     # drawing.start_text_job / text_path.py.
     try:

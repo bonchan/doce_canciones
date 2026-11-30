@@ -8,7 +8,7 @@ import DevicePage from './devices/devicePages';
 // "every device of that type", zone-filterable on top via the chips below,
 // and each device is shown as its full particular page (the same one
 // /devices?id=... shows) instead of a compact card.
-export default function DeviceListPage({ devices, wsStatus, apiKey, setApiKey, error, sendCommand, drawSolarPath, drawText, cancelDrawing, uploadAudio, deleteDevice, typeFilter }) {
+export default function DeviceListPage({ devices, wsStatus, apiKey, setApiKey, error, sendCommand, drawText, cancelDrawing, uploadAudio, deleteDevice, typeFilter }) {
   const [zoneFilter, setZoneFilter] = useState('all');
 
   const typeFilteredDevices = useMemo(
@@ -104,7 +104,7 @@ export default function DeviceListPage({ devices, wsStatus, apiKey, setApiKey, e
             <div key={node.device_id} className="embedded-device-page">
               <Link className="open-link" to={`/devices?id=${node.device_id}`}>Open on its own &rarr;</Link>
               {/* error is shown once above, not repeated inside every page */}
-              <DevicePage node={node} sendCommand={sendCommand} drawSolarPath={drawSolarPath} drawText={drawText}
+              <DevicePage node={node} sendCommand={sendCommand} drawText={drawText}
                 cancelDrawing={cancelDrawing} uploadAudio={uploadAudio} error={null} />
             </div>
           );

@@ -1,0 +1,247 @@
+/* polargraph page (esp32_polargraph): the wall on the left, options on the right. It follows the width of
+   its own box (not the window's), so it also works inside the type-filtered device list. */
+.pg-page {
+  max-width: none;
+  width: 100%;
+  container-type: inline-size;
+}
+
+/* ── top bar: always in view, the emergency stop is in it ── */
+.pg-bar {
+  position: sticky;
+  top: 0;
+  z-index: 5;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 12px 20px;
+  background: #0f172a;
+  border-bottom: 1px solid #374151;
+  padding: 8px 0;
+  margin-bottom: 14px;
+}
+
+.embedded-device-page .pg-bar { background: #1f2937; }
+
+.pg-title { display: flex; align-items: center; gap: 12px; flex-wrap: wrap; }
+.device-page .pg-title h2 { color: #10b981; font-size: 18px; margin: 0; }
+
+.pg-modes { display: flex; border: 1px solid #374151; border-radius: 8px; overflow: hidden; }
+
+.pg-mode {
+  background: #111827;
+  border: 0;
+  border-right: 1px solid #374151;
+  color: #9ca3af;
+  font: bold 13px sans-serif;
+  padding: 10px 16px;
+  cursor: pointer;
+}
+
+.pg-mode:last-child { border-right: 0; }
+.pg-mode:hover:not(:disabled) { color: #f9fafb; }
+.pg-mode:disabled { opacity: 0.45; cursor: not-allowed; }
+.pg-mode.on { color: #f9fafb; background: #374151; opacity: 1; }
+.pg-mode.test.on { background: #1e3a8a; color: #bfdbfe; }
+.pg-mode.sim.on { background: #4c1d95; color: #e9d5ff; }
+.pg-mode.live.on { background: #064e3b; color: #6ee7b7; }
+
+.pg-estop {
+  margin-left: auto;
+  background: #dc2626;
+  border: 2px solid #fca5a5;
+  color: #fff;
+  font: bold 14px sans-serif;
+  padding: 10px 20px;
+  border-radius: 8px;
+  cursor: pointer;
+}
+
+.pg-estop:hover:not(:disabled) { background: #b91c1c; }
+.pg-estop:disabled { opacity: 0.4; cursor: not-allowed; }
+.pg-estop.release { background: #78350f; border-color: #fbbf24; color: #fde68a; }
+
+.pg-notice {
+  background: #422006;
+  border: 1px solid #a16207;
+  color: #fde68a;
+  padding: 8px 12px;
+  border-radius: 6px;
+  margin-bottom: 10px;
+  font-size: 13px;
+}
+
+/* ── layout ── */
+.pg-layout {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) 400px;
+  gap: 16px;
+  align-items: start;
+}
+
+.pg-stage { position: sticky; top: 68px; min-width: 0; }
+.pg-side { display: flex; flex-direction: column; gap: 10px; min-width: 0; }
+
+@container (max-width: 900px) {
+  .pg-layout { grid-template-columns: minmax(0, 1fr); }
+  .pg-stage { position: static; }
+}
+
+/* the box has the wall's proportions and only depends on the width: the canvas can't push it around */
+.pg-stage-box {
+  position: relative;
+  width: 100%;
+  margin: 0 auto;
+  border: 1px solid #374151;
+  border-radius: 8px;
+  overflow: hidden;
+}
+
+.pg-stage-box canvas { position: absolute; inset: 0; width: 100%; height: 100%; display: block; }
+.pg-stage-box canvas.pickable { cursor: crosshair; }
+
+.pg-status {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px 14px;
+  font-size: 14px;
+  color: #e5e7eb;
+  margin-bottom: 8px;
+}
+
+.pg-led { width: 10px; height: 10px; border-radius: 50%; background: #6b7280; }
+.pg-led.off { background: #374151; }
+.pg-led.test { background: #60a5fa; }
+.pg-led.sim { background: #c084fc; }
+.pg-led.live { background: #34d399; box-shadow: 0 0 8px #34d399; }
+.pg-led.bad { background: #ef4444; box-shadow: 0 0 8px #ef4444; }
+.pg-warn { color: #fbbf24; }
+
+.pg-legend {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px 14px;
+  font-size: 11px;
+  color: #9ca3af;
+  margin: 6px 0 10px;
+}
+
+.pg-legend i { display: inline-block; width: 8px; height: 8px; border-radius: 50%; margin-right: 5px; }
+.pg-hover { margin-left: auto; font-variant-numeric: tabular-nums; }
+
+.pg-sim { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 12px; margin-bottom: 8px; }
+.pg-simlog { display: flex; flex-wrap: wrap; gap: 4px 14px; font-size: 12px; color: #e9d5ff; margin-bottom: 8px; font-variant-numeric: tabular-nums; }
+
+.pg-facts {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(150px, 1fr));
+  gap: 8px;
+  margin: 0;
+  font-size: 12px;
+}
+
+.pg-facts div { background: #1f2937; border-radius: 6px; padding: 6px 10px; }
+.embedded-device-page .pg-facts div { background: #111827; }
+.pg-facts dt { color: #9ca3af; font-size: 11px; }
+.pg-facts dd { margin: 0; color: #e5e7eb; font-variant-numeric: tabular-nums; }
+
+/* ── option panels ── */
+.pg-panel {
+  background: #1f2937;
+  border: 1px solid #374151;
+  border-radius: 10px;
+  padding: 0 14px;
+  font-size: 13px;
+  color: #d1d5db;
+}
+
+.embedded-device-page .pg-panel { background: #111827; }
+.pg-panel[open] { padding-bottom: 12px; }
+
+.pg-panel > summary {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 10px 0;
+  cursor: pointer;
+  font-weight: bold;
+  color: #e5e7eb;
+  list-style: none;
+  user-select: none;
+}
+
+.pg-panel > summary::-webkit-details-marker { display: none; }
+.pg-panel > summary::before { content: '▸'; color: #6b7280; transition: transform 0.15s; }
+.pg-panel[open] > summary::before { transform: rotate(90deg); }
+.pg-note { margin-left: auto; font-weight: normal; font-size: 11px; color: #9ca3af; }
+.pg-panel p { margin: 8px 0 0; font-size: 12px; line-height: 1.4; }
+.pg-panel h4 { margin: 14px 0 6px; font-size: 12px; color: #9ca3af; font-weight: bold; }
+.pg-panel .jog-btn { padding: 7px 10px; font-size: 12px; }
+.pg-sim .jog-btn, .pg-unsaved .jog-btn { padding: 7px 12px; font-size: 12px; }
+.pg-page .jog-btn:disabled { opacity: 0.4; cursor: not-allowed; }
+.pg-page .jog-btn:disabled:hover { border-color: #374151; color: #e5e7eb; }
+
+.pg-fields { display: grid; grid-template-columns: repeat(auto-fill, minmax(165px, 1fr)); gap: 0 14px; }
+.pg-row { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin: 6px 0; }
+.pg-row > .pg-field { flex: 1; min-width: 160px; }
+.pg-inline { display: inline-flex; align-items: center; gap: 6px; font-size: 12px; color: #9ca3af; }
+.pg-inline b { min-width: 46px; color: #e5e7eb; font-variant-numeric: tabular-nums; }
+
+.pg-field { display: flex; align-items: center; gap: 6px; padding: 4px 0; font-size: 12px; color: #9ca3af; min-width: 0; }
+.pg-field > span { flex: 1; min-width: 0; }
+.pg-field em { font-style: normal; min-width: 26px; font-size: 11px; color: #6b7280; }
+.pg-field input { width: 68px; text-align: right; font-variant-numeric: tabular-nums; }
+.pg-field.pending input, .pg-field.pending select { border-color: #f59e0b; }
+.pg-field.bad input { border-color: #ef4444; color: #fca5a5; }
+.pg-field.bad em { color: #fca5a5; }
+
+.pg-slide { display: grid; grid-template-columns: 128px minmax(0, 1fr) 72px; align-items: center; gap: 8px; padding: 4px 0; font-size: 12px; color: #9ca3af; }
+.pg-slide input { width: 100%; min-width: 0; accent-color: #10b981; }
+.pg-slide b { text-align: right; color: #e5e7eb; font-weight: normal; font-variant-numeric: tabular-nums; }
+.pg-slide.pending b { color: #f59e0b; }
+
+.pg-page .pg-field input,
+.pg-page .pg-inline input:not([type='range']):not([type='checkbox']),
+.pg-page .pg-row > input,
+.pg-page select {
+  background: #111827;
+  border: 1px solid #374151;
+  border-radius: 6px;
+  color: #e5e7eb;
+  padding: 4px 6px;
+  font: inherit;
+  color-scheme: dark;
+}
+
+.embedded-device-page .pg-page .pg-field input, .embedded-device-page .pg-page select { background: #0b1220; }
+.pg-page .pg-inline input[type='number'] { width: 64px; }
+.pg-page .pg-row > input[type='text'] { flex: 1; min-width: 100px; }
+
+.pg-motors { display: grid; grid-template-columns: repeat(3, 1fr); gap: 6px; }
+.pg-motors .jog-btn { touch-action: none; user-select: none; }
+.pg-pad { display: grid; gap: 6px; grid-template-areas: '. u .' 'l . r' '. d .'; }
+.pg-pad .jog-btn { width: 42px; }
+.pg-steps { display: flex; flex-direction: column; gap: 4px; margin-left: 20px; }
+.pg-steps .jog-btn { padding: 4px 10px; }
+
+.pg-link { background: none; border: 0; padding: 0; color: #93c5fd; font: inherit; cursor: pointer; }
+.pg-link:disabled { color: #6b7280; cursor: default; }
+
+/* only shows up if the device hasn't confirmed the change after a moment */
+.pg-unsaved {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  background: #422006;
+  border: 1px solid #a16207;
+  color: #fde68a;
+  border-radius: 8px;
+  padding: 8px 12px;
+  font-size: 12px;
+  animation: pg-late 0.2s 1.5s both;
+}
+
+.pg-unsaved span { flex: 1; }
+
+@keyframes pg-late { from { opacity: 0; } to { opacity: 1; } }

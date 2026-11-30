@@ -14,7 +14,6 @@ export default function App() {
     setApiKey,
     error,
     sendCommand,
-    drawSolarPath,
     drawText,
     cancelDrawing,
     uploadAudio,
@@ -37,7 +36,6 @@ export default function App() {
               setApiKey={setApiKey}
               error={error}
               sendCommand={sendCommand}
-              drawSolarPath={drawSolarPath}
               drawText={drawText}
               cancelDrawing={cancelDrawing}
               uploadAudio={uploadAudio}

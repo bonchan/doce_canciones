@@ -10,6 +10,7 @@ from fastapi.responses import FileResponse
 from dotenv import load_dotenv
 
 import broker
+import drawing
 from routes import router, API_KEY
 from firebase_pusher import FirebaseDatabasePusher
 from logger import logger
@@ -80,10 +81,12 @@ async def lifespan(app: FastAPI):
         logger.warning("FIREBASE_CRED_PATH / FIREBASE_DATABASE_URL not set — Firebase sync disabled.")
 
     update_task = loop.create_task(updater.periodic_check())
+    clock_task = loop.create_task(drawing.send_clock())
 
     yield
 
     update_task.cancel()
+    clock_task.cancel()
     if firebase_pusher:
         await firebase_pusher.stop()
     connect_task.cancel()
