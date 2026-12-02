@@ -70,7 +70,7 @@ const char *ZONE = "entrance";
 
 // Goes up when commands, telemetry or settings change: the page compares it with its own and says which
 // one is old. Same number in PolargraphPage.jsx.
-const int PROTOCOL = 5;
+const int PROTOCOL = 6;
 
 const int SERVO_PIN = 13;
 const int ESTOP_PIN = 4;

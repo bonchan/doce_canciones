@@ -77,6 +77,11 @@ export const PARAMS = {
   rehome: { label: 'Re-home every', unit: 'lines', min: 0, max: 100, step: 1, def: 1, help: 'Touch the endstops again so lost steps never add up. 0 = only when starting.' },
   simx: { label: 'Dry run speed', unit: '×', min: 1, max: 300, step: 1, def: 30, help: 'How fast the clock runs in the device dry run.' },
   boot: { label: 'When powered on', def: 1, options: [[1, 'home (touch the endstops)'], [0, 'stay still']] },
+  // paper: only drawn here, as a reference
+  paper: { label: 'Paper', def: 1, options: [[1, 'shown'], [0, 'hidden']] },
+  pw: { label: 'Width', unit: 'mm', min: 10, max: 8000, step: 1, def: 1000 },
+  ph: { label: 'Height', unit: 'mm', min: 10, max: 8000, step: 1, def: 700 },
+  pt: { label: 'Top, below the motors', unit: 'mm', min: 0, max: 8000, step: 1, def: 500, help: 'From the line between the motor axes down to the top edge of the paper.' },
   keep: { label: 'Motors when still', def: 0, options: [[0, 'off (no current, no heat)'], [1, 'powered, holding']], help: 'Off: half a second after it stops they get no current. They come back by themselves to move.' },
 };
 
@@ -120,6 +125,17 @@ export function geometry(cfg, releaseMm = 0) {
     cl: { x: -hx, y: -y0 },
     cr: { x: De - hx, y: -y0 },
   };
+}
+
+/**
+ * The paper, if it is shown: centred between the motors, its top `pt` below the line between their axes.
+ * Only a reference, nothing is limited by it. null when hidden.
+ */
+export function paperBox(cfg, g) {
+  if (!cfg.paper) return null;
+  const cx = (g.ml.x + g.mr.x) / 2;
+  const y0 = g.ml.y + cfg.pt;
+  return { x0: cx - cfg.pw / 2, x1: cx + cfg.pw / 2, y0, y1: y0 + cfg.ph };
 }
 
 /** Cord lengths [left, right] with the pen at (x, y). */

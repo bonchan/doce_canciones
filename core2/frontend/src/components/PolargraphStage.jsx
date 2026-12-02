@@ -1,5 +1,5 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { reachable } from '../lib/polargraph';
+import { reachable, paperBox } from '../lib/polargraph';
 
 // The wall, to scale: motors, cords, gondola, the dead zone, the area that can be drawn on and the
 // lines. 1 mm is the same number of pixels both ways, always. See lib/polargraph.js for the coordinates.
@@ -24,14 +24,19 @@ const C = {
   sim: '#c084fc',
   target: '#22c55e',
   endstop: '#facc15',
+  paper: 'rgba(241, 245, 249, 0.07)',
+  paperEdge: '#cbd5e1',
+  dim: '#93c5fd',
 };
 
-// What fits in the picture, in mm: both motors, and a bit under the bottom.
-function viewOf(g) {
+// What fits in the picture, in mm: both motors, a bit under the bottom, and the paper if it's bigger.
+function viewOf(g, paper) {
   const pad = Math.max(60, (g.mr.x - g.ml.x) * 0.05);
-  const x = g.ml.x - pad;
+  const x = Math.min(g.ml.x, paper ? paper.x0 : Infinity) - pad;
   const y = g.ml.y - pad;
-  return { x, y, w: g.mr.x + pad - x, h: Math.max(g.ymax, 50) + pad - y };
+  const right = Math.max(g.mr.x, paper ? paper.x1 : -Infinity) + pad;
+  const bottom = Math.max(g.ymax, 50, paper ? paper.y1 : -Infinity) + pad;
+  return { x, y, w: right - x, h: bottom - y };
 }
 
 function polyline(ctx, pts, from = 0, to = pts.length - 1) {
@@ -131,6 +136,72 @@ function drawWall(ctx, { g, line, showYear }, px) {
   ctx.stroke();
 }
 
+// A measure: a line with a tick at each end and its text in the middle, on a dark patch so it reads over
+// anything.
+function measure(ctx, x0, y0, x1, y1, text, px) {
+  const len = Math.hypot(x1 - x0, y1 - y0);
+  if (len < 1e-6) return;
+  const nx = (-(y1 - y0) / len) * px(4);
+  const ny = ((x1 - x0) / len) * px(4);
+  ctx.strokeStyle = C.dim;
+  ctx.lineWidth = px(1);
+  ctx.beginPath();
+  ctx.moveTo(x0, y0);
+  ctx.lineTo(x1, y1);
+  ctx.moveTo(x0 + nx, y0 + ny);
+  ctx.lineTo(x0 - nx, y0 - ny);
+  ctx.moveTo(x1 + nx, y1 + ny);
+  ctx.lineTo(x1 - nx, y1 - ny);
+  ctx.stroke();
+  ctx.font = `${px(11)}px sans-serif`;
+  ctx.textAlign = 'center';
+  ctx.textBaseline = 'middle';
+  const w = ctx.measureText(text).width + px(8);
+  const h = px(15);
+  const x = (x0 + x1) / 2;
+  const y = (y0 + y1) / 2;
+  ctx.fillStyle = 'rgba(11, 18, 32, 0.85)';
+  ctx.fillRect(x - w / 2, y - h / 2, w, h);
+  ctx.fillStyle = C.dim;
+  ctx.fillText(text, x, y);
+}
+
+// The paper, only a reference: its size, how far each side is from the vertical under each motor, and how
+// far its top is from the line between the motors.
+function drawPaper(ctx, { g, cfg }, px) {
+  const p = paperBox(cfg, g);
+  if (!p) return;
+  const { ml, mr } = g;
+  ctx.fillStyle = C.paper;
+  ctx.fillRect(p.x0, p.y0, p.x1 - p.x0, p.y1 - p.y0);
+  ctx.strokeStyle = C.paperEdge;
+  ctx.lineWidth = px(1.5);
+  ctx.strokeRect(p.x0, p.y0, p.x1 - p.x0, p.y1 - p.y0);
+
+  // the line between the motors and the verticals under them
+  ctx.strokeStyle = C.dim;
+  ctx.lineWidth = px(1);
+  ctx.setLineDash([px(2), px(4)]);
+  ctx.beginPath();
+  ctx.moveTo(ml.x, ml.y);
+  ctx.lineTo(mr.x, mr.y);
+  ctx.moveTo(ml.x, ml.y);
+  ctx.lineTo(ml.x, p.y1);
+  ctx.moveTo(mr.x, mr.y);
+  ctx.lineTo(mr.x, p.y1);
+  ctx.stroke();
+  ctx.setLineDash([]);
+
+  const mm = (v) => `${Math.round(v)} mm`;
+  const mid = (p.y0 + p.y1) / 2;
+  const off = px(18);
+  measure(ctx, ml.x, mid, p.x0, mid, mm(p.x0 - ml.x), px);
+  measure(ctx, p.x1, mid, mr.x, mid, mm(mr.x - p.x1), px);
+  measure(ctx, p.x0, p.y0 + off, p.x1, p.y0 + off, mm(p.x1 - p.x0), px);
+  measure(ctx, p.x1 - off, p.y0, p.x1 - off, p.y1, mm(p.y1 - p.y0), px);
+  measure(ctx, p.x0 + off, ml.y, p.x0 + off, p.y0, mm(p.y0 - ml.y), px);
+}
+
 // The line of the day. Whatever falls in the dead zone is dashed red: it won't be drawn.
 function drawLine(ctx, { line }, alpha, px) {
   ctx.lineWidth = px(2);
@@ -226,6 +297,7 @@ function drawLabels(ctx, { g, line }, px) {
 function drawScene(ctx, scene, sim, view, scale) {
   const px = (n) => n / scale;
   drawWall(ctx, scene, px);
+  drawPaper(ctx, scene, px);
   const { pos, target, job, progress } = scene;
   // the simulation goes from one day to the next by itself
   const line = sim ? sim.line : scene.line;
@@ -281,7 +353,7 @@ export default function PolargraphStage({ scene, simRef, simOn, drawRef, onPick,
   const latest = useRef(null);
   const [hover, setHover] = useState(null);
   const { g } = scene;
-  const view = useMemo(() => viewOf(g), [g]);
+  const view = useMemo(() => viewOf(g, paperBox(scene.cfg, g)), [g, scene.cfg]);
 
   const draw = useCallback(() => {
     const c = canvas.current;
@@ -344,6 +416,7 @@ export default function PolargraphStage({ scene, simRef, simOn, drawRef, onPick,
         <span><i style={{ background: C.sun }} />today's line</span>
         <span><i style={{ background: C.edge }} />dead zone</span>
         <span><i style={{ background: C.endstop }} />endstop pressed</span>
+        {!!scene.cfg.paper && <span><i style={{ background: C.paperEdge }} />paper</span>}
         <span className="pg-hover">
           {hover ? `${hover.x.toFixed(0)}, ${hover.y.toFixed(0)} mm${ok ? '' : ' · can\'t draw here'}` : pickable ? 'click to send the gondola there' : ''}
         </span>

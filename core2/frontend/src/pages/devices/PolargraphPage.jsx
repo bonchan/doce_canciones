@@ -3,7 +3,7 @@ import { Link } from 'react-router-dom';
 import CommandPanel from '../../components/CommandPanel';
 import PolargraphStage from '../../components/PolargraphStage';
 import {
-  PARAMS, DEFAULTS, valid, geometry, reachable, radiusFromDrop, toCords,
+  PARAMS, DEFAULTS, valid, geometry, reachable, radiusFromDrop, toCords, paperBox,
   sunLine, todayNumber, dayNumberFromISO, isoFromDayNumber, createSim, estimate, hhmm, openSeconds,
   homeTime, penDownTime, isClosed, secondsToOpen, secondsToClose,
 } from '../../lib/polargraph';
@@ -32,7 +32,7 @@ import './PolargraphPage.css';
 //
 // "Simulation" is only this page: it moves nothing, not even in the device.
 
-const PROTOCOL = 5; // same number in esp32_polargraph.ino
+const PROTOCOL = 6; // same number in esp32_polargraph.ino
 const JOG_EVERY_MS = 250; // the device stops a jog that isn't repeated for 600 ms
 const MODES = [
   ['stop', 'Stop', 'Finish now: pen up, motors still'],
@@ -555,6 +555,12 @@ export default function PolargraphPage({ node, sendCommand, drawText, cancelDraw
           : `Now it's ${clock(moment, cfg.tz)}, inside: stops in ${inHours(secondsToClose(cfg, moment))}.`;
 
   const info = status({ mode, estop, tele, cfg, g, line: lineFor(today), time, outside });
+
+  // ── the paper ──
+  const paper = paperBox({ ...cfg, paper: 1 }, g); // its numbers even while it's hidden
+  const fromHome = Math.round(paper.y0);
+  const paperText = `Centred between the motors: ${Math.round(paper.x0 - g.ml.x)} mm from the vertical under each motor to its side. `
+    + `Its top is ${Math.abs(fromHome)} mm ${fromHome >= 0 ? 'below' : 'above'} home. It's only a reference: nothing is drawn or limited by it.`;
   const lastSaid = DOING[tele.st] ? `Offline. The last thing it said: ${DOING[tele.st]}` : 'Offline';
   const offline = !node.online ? lastSaid : !known ? 'Old firmware' : '';
 
@@ -750,6 +756,16 @@ export default function PolargraphPage({ node, sendCommand, drawText, cancelDraw
               run the Frame test: the bottom corners are the furthest each cord has to reach.
               {ready && tele.rel > 0 && ` The switches let go ${tele.rel} mm after touching.`}
             </p>
+          </Panel>
+
+          <Panel title="Paper" open note={cfg.paper ? `${round(cfg.pw)} × ${round(cfg.ph)} mm` : 'hidden'}>
+            <Check f={f} k="paper">Show the paper on the wall</Check>
+            <div className="pg-fields">
+              <Field f={f} k="pw" />
+              <Field f={f} k="ph" />
+            </div>
+            <Field f={f} k="pt" />
+            <p className="dim">{paperText}</p>
           </Panel>
 
           <Panel title="Test" open={testing || undefined} note={ready && mode !== 'test' ? 'switch to Test first' : ''}>

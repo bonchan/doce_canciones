@@ -40,6 +40,10 @@ struct Config {
   float late;         // a line half done at closing time: 0 finish it, 1 leave it there
   float rehome, simx, boot;
   float keep;         // motors when still: 0 no current, so they don't heat, 1 powered, holding
+  // the paper, mm: only drawn on the page, as a reference. Kept here so every page shows the same one
+  float paper;        // 1 shown
+  float pw, ph;       // width, height. Centred between the motors
+  float pt;           // its top, down from the line between the motor axes
 };
 
 Config cfg;
@@ -92,6 +96,10 @@ const Param PARAMS[] = {
   {"simx", &Config::simx, 1, 300, 30, false},
   {"boot", &Config::boot, 0, 1, 1, false},
   {"keep", &Config::keep, 0, 1, 0, false},
+  {"paper", &Config::paper, 0, 1, 1, false},
+  {"pw", &Config::pw, 10, 8000, 1000, false},
+  {"ph", &Config::ph, 10, 8000, 700, false},
+  {"pt", &Config::pt, 0, 8000, 500, false},
 };
 const int NPARAMS = sizeof(PARAMS) / sizeof(PARAMS[0]);
 
