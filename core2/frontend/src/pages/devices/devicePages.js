@@ -7,6 +7,7 @@ import BreathePage from './BreathePage';
 import PlantLightPage from './PlantLightPage';
 import TimeIntervalPage from './TimeIntervalPage';
 import LedsPage from './LedsPage';
+import PirPage from './PirPage';
 import SatnogsInstallationPage from './SatnogsInstallationPage';
 import SatnogsComputerPage from './SatnogsComputerPage';
 import NotImplementedPage from '../NotImplementedPage';
@@ -22,6 +23,7 @@ const DEVICE_PAGES = {
   plant_light: PlantLightPage,
   time_interval: TimeIntervalPage,
   leds: LedsPage,  // esp32S3_leds
+  pir: PirPage,  // esp32C3_pir
   // If the Godot piece is ever given a type of its own, this is the key it
   // would use, and the "display" special case below stops being needed.
   'display.wind_world': WindWorldPage,
