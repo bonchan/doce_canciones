@@ -80,12 +80,12 @@ function describe(node, t, cfg) {
     case 'lost':
       return {
         color: C.fault, title: 'No movement',
-        detail: 'Sensor disconnected: nothing is driving the signal wire on GPIO3. Check OUT, 5V and GND.',
+        detail: 'Sensor disconnected: no signal on GPIO3. Check OUT, 5V and GND.',
       };
     case 'stuck':
       return {
         color: C.fault, title: 'No movement',
-        detail: `Sensor signal stuck high for more than ${fmtS(cfg.stuck_s)}, treated as a fault until it drops.`,
+        detail: `Signal stuck high for over ${fmtS(cfg.stuck_s)}, a fault until it drops.`,
       };
     case 'clear':
       return {
@@ -301,10 +301,10 @@ export default function PirPage({ node, sendCommand, error }) {
             opacity: moving ? 1 : 0.35, boxShadow: moving ? `0 0 28px ${look.color}` : 'none',
             transition: 'opacity 0.2s, box-shadow 0.2s',
           }} />
-          <div>
-            <div style={{ fontSize: 28, fontWeight: 700, color: look.color, lineHeight: 1.1 }}>{look.title}</div>
-            {/* two lines reserved: the longest message fits, short ones don't shrink the panel */}
-            <div className="dim" style={{ marginTop: 4, minHeight: '2.8em' }}>{look.detail}</div>
+          <div style={{ minWidth: 0 }}>
+            <div style={{ ...ONE_LINE, fontSize: 22, fontWeight: 700, color: look.color, lineHeight: 1.2 }}>{look.title}</div>
+            {/* three lines reserved: the longest message fits even four in a row, short ones don't shrink the panel */}
+            <div className="dim" style={{ marginTop: 4, fontSize: 14, lineHeight: 1.4, minHeight: '4.2em' }}>{look.detail}</div>
           </div>
         </div>
 

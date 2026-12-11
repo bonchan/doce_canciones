@@ -504,10 +504,12 @@
 }
 
 /* type filter banner (/devices?type=...) */
-/* type-filtered list: every device shown as its full particular page */
+/* type-filtered list: every device shown as its full particular page, four
+   in a row (a quarter of the width minus the three gaps). Fewer only when
+   that would make them narrower than 280px: small windows, phones. */
 .device-page-grid {
   display: grid;
-  grid-template-columns: repeat(auto-fill, minmax(min(100%, 480px), 1fr));
+  grid-template-columns: repeat(auto-fill, minmax(min(100%, max(280px, (100% - 3 * 16px) / 4)), 1fr));
   gap: 16px;
   align-items: start;
 }
@@ -531,6 +533,15 @@
 
 .embedded-device-page .back-link {
   display: none;
+}
+
+/* a quarter of the window has no room for the leds field next to its options */
+.embedded-device-page .leds-layout {
+  grid-template-columns: minmax(0, 1fr);
+}
+
+.embedded-device-page .leds-stage {
+  position: static;
 }
 
 .type-filter-banner {
