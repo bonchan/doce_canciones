@@ -30,6 +30,9 @@ export const CONFIG_FIELDS = [
 // the user actually drags it.
 const DEFAULT_DRAFT_VALUE = 0.5;
 
+// The one slider left when the list is collapsed.
+const ALWAYS_SHOWN = 'volume';
+
 // Used by VoicePage (shown both on its own and in the type-filtered list)
 // so the drag/commit/clear logic lives in exactly one place. Dragging only
 // updates the value locally; releasing (mouseup/touchend — or keyup, for
@@ -37,7 +40,10 @@ const DEFAULT_DRAFT_VALUE = 0.5;
 // doesn't spam the broker with every intermediate step. Double-clicking a
 // label clears that key back to unset (see organismo_config.h's null
 // handling in handleSetCommand).
-export default function ConfigSliders({ deviceId, config, onCommand, hideUnset = false }) {
+//
+// `collapsed` leaves only ALWAYS_SHOWN, set or not, so there's always
+// something to adjust; `hideUnset` applies to the full list.
+export default function ConfigSliders({ deviceId, config, onCommand, hideUnset = false, collapsed = false }) {
   const cfg = config || {};
 
   // Local slider positions — what's actually drawn. Kept in sync with the
@@ -80,7 +86,7 @@ export default function ConfigSliders({ deviceId, config, onCommand, hideUnset =
     <div className="config-sliders">
       {CONFIG_FIELDS.map(({ key, label, min, max, step }) => {
         const isSet = typeof cfg[key] === 'number';
-        if (hideUnset && !isSet) return null;
+        if (collapsed ? key !== ALWAYS_SHOWN : hideUnset && !isSet) return null;
         return (
           <div key={key} className="config-row">
             <div className="config-row-label">

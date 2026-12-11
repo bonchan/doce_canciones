@@ -613,6 +613,13 @@
   width: 160px;
 }
 
+.config-toggles {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: flex-end;
+  gap: 6px 14px;
+}
+
 .hide-unset-toggle {
   display: flex;
   align-items: center;

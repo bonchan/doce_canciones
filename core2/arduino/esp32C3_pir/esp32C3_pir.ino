@@ -61,7 +61,7 @@ const unsigned long PROBE_US       = 100;    // settle time for the probe's pull
 
 // Mirror the sensor pin on the status LED while the network is up, handy
 // when aiming the sensor and turning its sensitivity pot.
-const bool MIRROR_LED = true;
+const bool MIRROR_LED = false;
 
 // ── settings (saved in flash, published retained on .../config) ─────────
 const uint32_t HOLD_MAX_S     = 600;
@@ -299,6 +299,7 @@ void loop() {
   }
 
   JsonDocument doc;
+  doc["chip_temp"] = temperatureRead();
   doc["motion"] = motion() ? 1 : 0;
   doc["constant"] = state == ST_CONSTANT ? 1 : 0;
   doc["state"] = STATE_NAMES[state];

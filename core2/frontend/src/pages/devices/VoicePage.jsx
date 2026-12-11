@@ -13,6 +13,7 @@ export default function VoicePage({ node, sendCommand, uploadAudio, error }) {
   const config = node.config || {};
   const telemetryEntries = Object.entries(node.telemetry || {});
   const [hideUnset, setHideUnset] = useState(true);
+  const [collapsed, setCollapsed] = useState(true);  // only the volume slider
   // Reported by the device in telemetry. Devices always boot unmuted.
   const muted = node.telemetry?.muted === true;
 
@@ -75,9 +76,12 @@ export default function VoicePage({ node, sendCommand, uploadAudio, error }) {
         onCommand={sendCommand}
         hideUnset={hideUnset}
         onHideUnsetChange={setHideUnset}
+        collapsed={collapsed}
+        onCollapsedChange={setCollapsed}
       />
 
-      <ConfigSliders deviceId={node.device_id} config={node.config} onCommand={sendCommand} hideUnset={hideUnset} />
+      <ConfigSliders deviceId={node.device_id} config={node.config} onCommand={sendCommand}
+        hideUnset={hideUnset} collapsed={collapsed} />
 
       <CommandPanel
         deviceId={node.device_id}
