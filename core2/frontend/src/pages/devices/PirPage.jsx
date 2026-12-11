@@ -2,7 +2,7 @@ import React, { useEffect, useRef, useState } from 'react';
 import { Link } from 'react-router-dom';
 import CommandPanel from '../../components/CommandPanel';
 
-// pir — esp32C3_pir, an HC-SR501 on GPIO3. The firmware decides clear /
+// sensor.pir — esp32C3_pir, an HC-SR501 on GPIO3. The firmware decides clear /
 // movement / constant itself (not the sensor's jumper or time pot), from
 // three settings it saves in flash and publishes retained on .../config,
 // which shows up as node.config:
@@ -46,6 +46,10 @@ const STATE_COLOR = {
   clear: C.clear, movement: C.movement, constant: C.constant,
 };
 const ROW = { display: 'flex', flexWrap: 'wrap', gap: 8, margin: '8px 0', alignItems: 'center' };
+// Nothing on this page appears, disappears or changes size with the
+// readings: values get fixed widths, single-line labels, reserved rows.
+const FIXED_VALUE = { display: 'inline-block', minWidth: '3.5em', fontVariantNumeric: 'tabular-nums' };
+const ONE_LINE = { whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' };
 
 function fmtS(s) {
   if (s < 60) return `${Math.round(s)} s`;
@@ -103,11 +107,15 @@ function describe(node, t, cfg) {
   }
 }
 
-function Bar({ label, frac, color }) {
+// Always drawn; `active` only dims it, so the panel never changes height.
+function Bar({ label, frac, color, active }) {
   const pct = Math.min(1, Math.max(0, frac)) * 100;
   return (
-    <div style={{ display: 'grid', gridTemplateColumns: '120px minmax(0, 1fr)', gap: 12, alignItems: 'center', margin: '6px 0' }}>
-      <span className="dim">{label}</span>
+    <div style={{
+      display: 'grid', gridTemplateColumns: '190px minmax(0, 1fr)', gap: 12, alignItems: 'center', margin: '6px 0',
+      opacity: active ? 1 : 0.4,
+    }}>
+      <span className="dim" style={ONE_LINE}>{label}</span>
       <div style={{ height: 6, background: C.track, borderRadius: 3 }}>
         <div style={{ width: `${pct}%`, height: '100%', background: color, borderRadius: 3 }} />
       </div>
@@ -179,9 +187,9 @@ function History({ hist, now, online }) {
   );
 }
 
-function StepSlider({ id, label, steps, value, format, hint, onChange, onCommit }) {
+function StepSlider({ id, label, steps, value, format, hint, warn, onChange, onCommit }) {
   return (
-    <div style={{ display: 'grid', gridTemplateColumns: '110px 64px minmax(0, 1fr)', alignItems: 'center', gap: 12, margin: '10px 0' }}>
+    <div style={{ display: 'grid', gridTemplateColumns: '110px 72px minmax(0, 1fr)', alignItems: 'center', gap: 12, margin: '10px 0' }}>
       <label htmlFor={id}>{label}</label>
       <span style={{ fontVariantNumeric: 'tabular-nums', textAlign: 'right' }}>{format(value)}</span>
       <div>
@@ -189,7 +197,7 @@ function StepSlider({ id, label, steps, value, format, hint, onChange, onCommit 
           value={nearest(steps, value)}
           onChange={(e) => onChange(steps[Number(e.target.value)])}
           onMouseUp={onCommit} onTouchEnd={onCommit} onKeyUp={onCommit} />
-        {hint && <div className="dim" style={{ fontSize: '0.85em' }}>{hint}</div>}
+        <div className="dim" style={{ fontSize: '0.85em', color: warn ? C.movement : undefined }}>{hint}</div>
       </div>
     </div>
   );
@@ -240,8 +248,26 @@ export default function PirPage({ node, sendCommand, error }) {
   const hist = useHistory(node);
   const look = describe(node, t, cfg);
   const online = !!node.online;
-  const moving = online && (t.state === 'movement' || t.state === 'constant');
+  const state = online ? t.state : undefined;
+  const moving = state === 'movement' || state === 'constant';
   const holding = moving && t.raw === 0 && t.ago_ms >= 0;
+  const forMs = t.for_ms ?? 0;
+
+  // progress towards constant
+  let constant = { label: `Constant after ${fmtS(cfg.constant_s)}`, frac: 0, active: false };
+  if (state === 'movement') {
+    constant = { label: `Constant in ${fmtMs(cfg.constant_s * 1000 - forMs)}`, frac: forMs / (cfg.constant_s * 1000), active: true };
+  } else if (state === 'constant') {
+    constant = { label: 'Constant', frac: 1, active: true };
+  }
+
+  // progress towards clear: empty while the sensor fires, fills during the hold
+  let clear = { label: `Clear after ${fmtS(cfg.hold_s)}`, frac: 0, active: moving };
+  if (holding) {
+    clear = { label: `Clear in ${fmtMs(cfg.hold_s * 1000 - t.ago_ms)}`, frac: cfg.hold_s > 0 ? t.ago_ms / (cfg.hold_s * 1000) : 1, active: true };
+  } else if (state === 'clear') {
+    clear = { label: 'Clear', frac: 1, active: true };
+  }
 
   return (
     <div className="app device-page">
@@ -256,13 +282,16 @@ export default function PirPage({ node, sendCommand, error }) {
         </div>
       </header>
 
-      {error && <div className="error-banner">{error}</div>}
+      {/* slot always there, just hidden, so an error doesn't push the page down */}
+      <div className="error-banner" style={{ ...ONE_LINE, visibility: error ? 'visible' : 'hidden' }}>
+        {error || ' '}
+      </div>
 
       <div className="meta-row">
         <span>Zone: <b>{node.zone || '-'}</b></span>
         <span>FW: <b>{node.fw || '-'}</b></span>
-        <span>Sensor pin: <b>{online && t.raw !== undefined ? (t.raw ? 'HIGH' : 'low') : '-'}</b></span>
-        <span>Triggers since boot: <b>{online ? (t.trig ?? '-') : '-'}</b></span>
+        <span>Sensor pin: <b style={FIXED_VALUE}>{online && t.raw !== undefined ? (t.raw ? 'HIGH' : 'LOW') : '-'}</b></span>
+        <span>Triggers since boot: <b style={FIXED_VALUE}>{online ? (t.trig ?? '-') : '-'}</b></span>
       </div>
 
       <section className="card" style={{ borderColor: look.color }}>
@@ -274,18 +303,13 @@ export default function PirPage({ node, sendCommand, error }) {
           }} />
           <div>
             <div style={{ fontSize: 28, fontWeight: 700, color: look.color, lineHeight: 1.1 }}>{look.title}</div>
-            <div className="dim" style={{ marginTop: 4 }}>{look.detail}</div>
+            {/* two lines reserved: the longest message fits, short ones don't shrink the panel */}
+            <div className="dim" style={{ marginTop: 4, minHeight: '2.8em' }}>{look.detail}</div>
           </div>
         </div>
 
-        {moving && t.state === 'movement' && (
-          <Bar label={`Constant in ${fmtMs(cfg.constant_s * 1000 - (t.for_ms ?? 0))}`}
-            frac={(t.for_ms ?? 0) / (cfg.constant_s * 1000)} color={C.constant} />
-        )}
-        {holding && (
-          <Bar label={`Clear in ${fmtMs(cfg.hold_s * 1000 - t.ago_ms)}`}
-            frac={cfg.hold_s > 0 ? t.ago_ms / (cfg.hold_s * 1000) : 1} color={C.clear} />
-        )}
+        <Bar label={constant.label} frac={constant.frac} color={C.constant} active={constant.active} />
+        <Bar label={clear.label} frac={clear.frac} color={C.clear} active={clear.active} />
 
         <p className="dim" style={{ marginBottom: 0 }}>
           The installation reads <code>motion</code> ({online ? (t.motion ?? 0) : 0}) and <code>constant</code> ({online ? (t.constant ?? 0) : 0}).
@@ -307,9 +331,8 @@ export default function PirPage({ node, sendCommand, error }) {
         </p>
 
         <StepSlider id="pir-hold" label="Clear after" steps={HOLD_STEPS} value={draft.hold_s} format={fmtS}
-          hint={draft.hold_s < 3
-            ? "Below ~3 s, steady movement can blink to clear: the sensor is blind ~2.5 s after each pulse."
-            : 'How long without a trigger before the zone counts as clear.'}
+          hint="How long without a trigger before it counts as clear. Keep it above ~3 s: the sensor is blind ~2.5 s after each pulse, so less can blink to clear during steady movement."
+          warn={draft.hold_s < 3}
           onChange={(v) => change('hold_s', v)} onCommit={() => commit('hold_s')} />
 
         <StepSlider id="pir-constant" label="Constant after" steps={CONSTANT_STEPS} value={draft.constant_s} format={fmtS}

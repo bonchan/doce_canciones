@@ -1,5 +1,5 @@
 // ── device identity ─────────────────────────────────────────────────────
-#define DEVICE_TYPE "pir"
+#define DEVICE_TYPE "sensor.pir"
 #define SCRIPT_NAME "esp32C3_pir"
 #define CAPS_PUBLISHES "[\"motion\",\"constant\",\"state\",\"raw\",\"for_ms\",\"ago_ms\",\"trig\"]"
 #define CAPS_SUBSCRIBES "[\"IDENTIFY\",\"ALTER\",\"UPDATE\",\"CONFIG\"]"
