@@ -1,0 +1,2089 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>leds · montage · doce canciones</title>
+<!--
+  Montage planner for esp32S3_leds.ino: acrylic panels with LEDs at random
+  positions, on a wall or on the floor, in 3D, with the firmware's "live"
+  look (breathing field, fireflies, ripples) running on them.
+
+  Open it through a local server (VS Code Live Server is fine) in Chrome or
+  Edge. Layouts are JSON files in montages/ next to this page: under
+  "Layouts" pick this folder once and the page reads and writes there. The
+  current state is also kept in the browser, so a reload loses nothing.
+
+  Every LED gets the coordinates the firmware uses: x, y in -1..1, origin =
+  centre of the camera frame (drawn dashed on the wall or floor), +x right,
+  +y up (on the floor: +y = away from the room). The effect is a port of
+  renderLive() / toDuty(); the parameters keep the firmware's names.
+  One panel = one PCA9685 board (16 channels) unless you say otherwise.
+-->
+<style>
+:root{
+  --bg:#0c0b0a; --panel:#141210; --panel2:#1b1815; --line:#2b2723; --line2:#3a352f;
+  --text:#ece6dc; --muted:#9a9085; --dim:#6b635a;
+  --warm:#ffb36b; --warm2:#ffd9a8; --ok:#86d6a8; --bad:#ff8a7a;
+  --ax:#ff7a6b; --ay:#93d96a; --az:#6fa8ff;
+  --r:10px; color-scheme:dark;
+}
+*{box-sizing:border-box}
+[hidden]{display:none!important}
+html,body{margin:0;height:100%;background:var(--bg);color:var(--text);font:14px/1.45 system-ui,-apple-system,"Segoe UI",Roboto,sans-serif}
+body{display:flex;flex-direction:column;overflow:hidden}
+button,select,input{font:inherit;color:inherit}
+button{background:var(--panel2);border:1px solid var(--line2);border-radius:8px;padding:5px 10px;cursor:pointer;transition:border-color .15s,background .15s;white-space:nowrap}
+button:hover{border-color:var(--warm)}
+button:disabled{opacity:.4;cursor:default;border-color:var(--line2)}
+button.primary{background:#3a2a1a;border-color:#7a5530}
+button.on{background:#3a2a1a;border-color:var(--warm);color:var(--warm2)}
+button.danger:hover{border-color:var(--bad)}
+select,input[type=number],input[type=text]{background:var(--panel2);border:1px solid var(--line2);border-radius:8px;padding:4px 7px;min-width:0}
+input[type=number]{width:64px}
+input[type=range]{accent-color:var(--warm);width:100%;margin:0}
+input[type=checkbox]{accent-color:var(--warm);margin:0}
+input[type=color]{width:100%;height:28px;padding:0 2px;background:var(--panel2);border:1px solid var(--line2);border-radius:8px;cursor:pointer}
+header{display:flex;align-items:center;gap:8px 10px;flex-wrap:wrap;padding:8px 14px;border-bottom:1px solid var(--line);background:rgba(12,11,10,.96);z-index:5}
+.brand{display:flex;align-items:center;gap:10px;font-weight:600;letter-spacing:.02em;margin-right:4px}
+.brand small{color:var(--muted);font-weight:400}
+.breath{width:12px;height:12px;border-radius:50%;background:var(--warm);box-shadow:0 0 14px var(--warm);animation:breathe 9s ease-in-out infinite}
+@keyframes breathe{0%,100%{opacity:.25;transform:scale(.8)}40%{opacity:1;transform:scale(1.1)}}
+@media (prefers-reduced-motion:reduce){.breath{animation:none}}
+.tb{display:flex;gap:6px;align-items:center}
+.seg{display:flex;border:1px solid var(--line2);border-radius:8px;overflow:hidden}
+.seg button{border:0;border-radius:0;border-right:1px solid var(--line2)}
+.seg button:last-child{border-right:0}
+.seg button.on{background:#3a2a1a;color:var(--warm2)}
+.sep{width:1px;height:22px;background:var(--line)}
+.sp{flex:1}
+#stats{color:var(--muted);font-size:12.5px;font-variant-numeric:tabular-nums}
+main{flex:1;min-height:0;display:grid;grid-template-columns:minmax(0,1fr) 360px;grid-template-rows:minmax(0,1fr)}
+#stage{position:relative;min-width:0;min-height:0;overflow:hidden;background:#050403}
+#stage canvas{position:absolute;inset:0;width:100%;height:100%;display:block;touch-action:none;outline:none}
+.overlay{position:absolute;pointer-events:none;text-shadow:0 1px 3px #000}
+#hint{left:12px;right:12px;bottom:9px;color:var(--muted);font-size:12px}
+#warn{left:12px;top:10px;color:var(--bad);font-size:12.5px;display:flex;flex-direction:column;gap:2px}
+#tip{display:none;background:rgba(20,18,16,.94);border:1px solid var(--line2);border-radius:6px;padding:3px 8px;font-size:12px;color:var(--warm2);white-space:nowrap;text-shadow:none;transform:translate(14px,-50%)}
+#toast{right:12px;top:10px;background:rgba(20,18,16,.94);border:1px solid var(--line2);border-radius:8px;padding:5px 10px;font-size:12.5px;opacity:0;transition:opacity .25s;text-shadow:none;max-width:60%}
+#toast.show{opacity:1}
+#toast.bad{border-color:#6b3b35;color:var(--bad)}
+aside{border-left:1px solid var(--line);overflow:auto;min-height:0;padding:10px;display:flex;flex-direction:column;gap:10px}
+details{background:var(--panel);border:1px solid var(--line);border-radius:var(--r)}
+summary{padding:9px 14px;cursor:pointer;font-weight:600;list-style:none;display:flex;align-items:center;gap:8px}
+summary::-webkit-details-marker{display:none}
+summary::before{content:"›";color:var(--dim);transition:transform .15s;display:inline-block}
+details[open] summary::before{transform:rotate(90deg)}
+summary .badge{margin-left:auto}
+.body{padding:2px 14px 14px;display:flex;flex-direction:column;gap:8px}
+.row{display:flex;gap:6px;align-items:center;flex-wrap:wrap}
+.grow{flex:1}
+.muted{color:var(--muted)}
+.small{font-size:12.5px}
+.mono{font-family:ui-monospace,Consolas,monospace;font-size:12px}
+.badge{font-size:11.5px;padding:2px 8px;border-radius:99px;border:1px solid var(--line2);color:var(--muted);font-weight:400;max-width:150px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.badge.warn{border-color:#7a5530;color:var(--warm2)}
+.group{margin-top:4px;color:var(--warm);font-size:11.5px;letter-spacing:.06em;text-transform:uppercase}
+.field{display:grid;grid-template-columns:64px 1fr;gap:8px;align-items:center;font-size:13px}
+.param{display:grid;grid-template-columns:76px 1fr 52px;gap:8px;align-items:center;font-size:13px}
+.param .pv{text-align:right;color:var(--muted);font-variant-numeric:tabular-nums;font-size:12.5px}
+.xyz{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:6px}
+.ax{display:flex;align-items:stretch;background:var(--panel2);border:1px solid var(--line2);border-radius:8px;overflow:hidden;min-width:0}
+.ax:focus-within{border-color:var(--warm)}
+.ax span{padding:0 7px;font-size:11.5px;font-weight:600;color:var(--muted);cursor:ew-resize;user-select:none;display:flex;align-items:center;border-right:1px solid var(--line2)}
+.ax.x span{color:var(--ax)} .ax.y span{color:var(--ay)} .ax.z span{color:var(--az)}
+.ax input{border:0;border-radius:0;background:transparent;width:100%;padding:5px 6px;font-variant-numeric:tabular-nums}
+.swatches{display:flex;gap:6px;flex-wrap:wrap}
+.sw{width:24px;height:22px;border-radius:6px;border:1px solid var(--line2);padding:0}
+.chips{display:flex;flex-wrap:wrap;gap:4px}
+.chip{font-size:12px;padding:2px 9px;border-radius:99px}
+.files{display:flex;flex-direction:column;gap:4px;max-height:230px;overflow:auto}
+.file{display:flex;justify-content:space-between;gap:8px;text-align:left;padding:5px 9px}
+.file span{overflow:hidden;text-overflow:ellipsis}
+.file small{color:var(--dim);font-variant-numeric:tabular-nums}
+.file.cur{border-color:#7a5530;color:var(--warm2)}
+label.chk{display:flex;align-items:center;gap:8px;font-size:13px;cursor:pointer}
+kbd{background:var(--panel2);border:1px solid var(--line2);border-radius:4px;padding:0 4px;font-size:11px;font-family:inherit}
+#fxStats{white-space:pre-line;color:var(--muted)}
+@media (max-width:900px){
+  main{grid-template-columns:minmax(0,1fr);grid-template-rows:minmax(0,1fr) auto}
+  aside{max-height:45vh;border-left:0;border-top:1px solid var(--line)}
+}
+</style>
+<script type="importmap">
+{ "imports": {
+  "three": "https://cdn.jsdelivr.net/npm/three@0.170.0/build/three.module.js",
+  "three/addons/": "https://cdn.jsdelivr.net/npm/three@0.170.0/examples/jsm/"
+} }
+</script>
+</head>
+<body>
+<header>
+  <div class="brand"><span class="breath"></span>leds <small>montage</small></div>
+  <div class="seg" id="segSurface" title="Where the panels go">
+    <button data-v="wall">Wall</button><button data-v="floor">Floor</button>
+  </div>
+  <span class="sep"></span>
+  <div class="tb">
+    <button id="bAdd" title="Add a panel">+ Panel</button>
+    <button id="bDup" title="Duplicate the selected panel (Ctrl+D)">Duplicate</button>
+    <button id="bDel" class="danger" title="Delete the selected panel (Del)">Delete</button>
+  </div>
+  <span class="sep"></span>
+  <div class="seg" id="segGizmo">
+    <button data-v="translate" title="Move along X / Y / Z (W)">Move</button><button data-v="rotate" title="Rotate (E)">Rotate</button>
+  </div>
+  <button id="bSpace" title="Gizmo axes: world, or the panel's own (Q)">World</button>
+  <label class="tb small muted" title="Snapping for the gizmo, dragging and the arrow keys">snap
+    <select id="snapT">
+      <option value="0">off</option><option value="0.005">0.5 cm</option><option value="0.01" selected>1 cm</option>
+      <option value="0.05">5 cm</option><option value="0.1">10 cm</option>
+    </select>
+    <select id="snapR">
+      <option value="0">off</option><option value="5">5°</option><option value="15" selected>15°</option>
+      <option value="45">45°</option><option value="90">90°</option>
+    </select>
+  </label>
+  <span class="sep"></span>
+  <div class="seg" id="segView">
+    <button data-v="front">Front</button><button data-v="top">Top</button><button data-v="side">Side</button><button data-v="3d">3D</button><button data-v="frame" title="Frame the selection, or everything (F)">Frame</button>
+  </div>
+  <div class="tb"><button id="bUndo" title="Undo (Ctrl+Z)">↶</button><button id="bRedo" title="Redo (Ctrl+Y)">↷</button></div>
+  <span class="sp"></span>
+  <span id="stats"></span>
+</header>
+
+<main>
+  <div id="stage">
+    <div id="warn" class="overlay"></div>
+    <div id="toast" class="overlay"></div>
+    <div id="tip" class="overlay"></div>
+    <div id="hint" class="overlay">
+      middle-drag pan · <kbd>Shift</kbd>+middle-drag orbit (or <kbd>Shift</kbd>+left) · wheel zoom · double middle-click fit ·
+      drag a panel: slide it · <kbd>W</kbd> move <kbd>E</kbd> rotate <kbd>Q</kbd> world/local ·
+      arrows nudge (<kbd>PgUp</kbd>/<kbd>PgDn</kbd> off the surface) · <kbd>F</kbd> frame ·
+      <kbd>Shift</kbd>+click: ripple · <kbd>Ctrl</kbd>+<kbd>Z</kbd> undo · <kbd>Ctrl</kbd>+<kbd>S</kbd> save
+    </div>
+  </div>
+
+  <aside>
+    <details open>
+      <summary>Panel <span class="badge" id="panelBadge">none</span></summary>
+      <div class="body">
+        <div class="chips" id="chips"></div>
+        <div id="noSel" class="muted small">Click a panel to edit it. Drag it to slide it along the wall or floor, or use the gizmo for X / Y / Z.</div>
+        <div id="selForm" class="body" style="padding:0">
+          <div class="field"><label for="pName">name</label><input type="text" id="pName"></div>
+          <div class="field"><label for="pBoard">board</label><select id="pBoard"></select></div>
+          <div class="small muted" id="pChan"></div>
+
+          <div class="group">position · cm</div>
+          <div class="xyz">
+            <label class="ax x"><span>X</span><input type="number" id="pPx" step="0.5"></label>
+            <label class="ax y"><span>Y</span><input type="number" id="pPy" step="0.5"></label>
+            <label class="ax z"><span>Z</span><input type="number" id="pPz" step="0.5"></label>
+          </div>
+          <div class="group">rotation · °</div>
+          <div class="xyz">
+            <label class="ax x"><span>X</span><input type="number" id="pRx" step="1"></label>
+            <label class="ax y"><span>Y</span><input type="number" id="pRy" step="1"></label>
+            <label class="ax z"><span>Z</span><input type="number" id="pRz" step="1"></label>
+          </div>
+          <div class="group">size · cm, thickness mm</div>
+          <div class="xyz">
+            <label class="ax"><span>W</span><input type="number" id="pW" step="0.5" min="2" max="400"></label>
+            <label class="ax"><span>H</span><input type="number" id="pH" step="0.5" min="2" max="400"></label>
+            <label class="ax"><span>T</span><input type="number" id="pT" step="0.5" min="0.5" max="50"></label>
+          </div>
+          <div class="row">
+            <button id="pTurn" title="Turn the panel 90° in its own plane (portrait / landscape)">Turn 90°</button>
+            <button id="pFlat" title="Square it to the wall or floor again">Lay on surface</button>
+          </div>
+
+          <div class="group">acrylic</div>
+          <div class="param"><span>opacity</span><input type="range" id="pOpacity" min="0" max="1" step="0.01"><span class="pv"></span></div>
+          <div class="param"><span>frost</span><input type="range" id="pFrost" min="0" max="1" step="0.01"><span class="pv"></span></div>
+          <div class="param"><span>tint</span><input type="color" id="pTint"><span></span></div>
+          <div class="swatches" id="pSwatches"></div>
+
+          <div class="group">LEDs</div>
+          <div class="param"><span>count</span><input type="range" id="pCount" min="1" max="16" step="1"><span class="pv"></span></div>
+          <div class="param" title="0 = pure random, 1 = random but evenly spread"><span>spread</span><input type="range" id="pSpread" min="0" max="1" step="0.01"><span class="pv"></span></div>
+          <div class="param" title="keep LEDs this far from the edges"><span>margin</span><input type="range" id="pMargin" min="0" max="10" step="0.5"><span class="pv"></span></div>
+          <div class="row">
+            <button id="pShuffle" title="New random positions for this panel's LEDs">Shuffle LEDs</button>
+            <span class="sp"></span>
+            <button id="pDup">Duplicate</button>
+            <button id="pDel" class="danger">Delete</button>
+          </div>
+        </div>
+      </div>
+    </details>
+
+    <details open>
+      <summary>Layouts <span class="badge warn" id="dirtyBadge" hidden>unsaved</span></summary>
+      <div class="body">
+        <div class="row"><input type="text" id="fName" class="grow" placeholder="layout name"><button id="fSave" class="primary" title="Save to the folder (Ctrl+S)">Save</button></div>
+        <div class="small muted" id="fStatus"></div>
+        <div class="row">
+          <button id="fPick">Choose folder…</button>
+          <button id="fReconnect" hidden>Reconnect folder</button>
+          <button id="fRefresh" title="Read the folder again" hidden>↻</button>
+        </div>
+        <div class="files" id="fList"></div>
+        <div class="row">
+          <button id="fDownload" title="Save a copy anywhere">Download .json</button>
+          <button id="fOpen" title="Load a .json from anywhere">Open .json…</button>
+          <input type="file" id="fInput" accept=".json,application/json" hidden>
+        </div>
+        <div class="row"><button id="fNew" class="danger">New montage</button></div>
+      </div>
+    </details>
+
+    <details open>
+      <summary>Montage</summary>
+      <div class="body">
+        <div class="field" title="The camera that calibrates the LEDs: its frame sets the firmware's -1..1 coordinates">
+          <label for="sAspect">camera</label>
+          <select id="sAspect">
+            <option value="16:9">16:9</option><option value="4:3">4:3</option><option value="1:1">1:1</option>
+            <option value="3:4">3:4</option><option value="9:16">9:16</option><option value="fit">fit the LEDs</option>
+          </select>
+        </div>
+        <div class="small muted" id="sFrame"></div>
+        <div class="group">arrange all panels</div>
+        <div class="row">
+          <label class="small muted">columns <input type="number" id="aCols" min="1" max="16" value="4"></label>
+          <label class="small muted">gap cm <input type="number" id="aGap" min="0" max="200" value="10"></label>
+        </div>
+        <div class="row"><button id="aGrid">Grid</button><button id="aScatter">Scatter</button></div>
+        <div class="group">new panels · cm</div>
+        <div class="xyz">
+          <label class="ax"><span>W</span><input type="number" id="dW" step="0.5" min="2" max="400"></label>
+          <label class="ax"><span>H</span><input type="number" id="dH" step="0.5" min="2" max="400"></label>
+          <label class="ax" title="LEDs per new panel"><span>LEDs</span><input type="number" id="dN" step="1" min="1" max="16"></label>
+        </div>
+        <div class="group">room · m</div>
+        <div class="xyz">
+          <label class="ax" title="width"><span>W</span><input type="number" id="rW" step="0.1" min="1" max="30"></label>
+          <label class="ax" title="wall height"><span>H</span><input type="number" id="rH" step="0.1" min="1" max="15"></label>
+          <label class="ax" title="floor depth"><span>D</span><input type="number" id="rD" step="0.1" min="1" max="30"></label>
+        </div>
+      </div>
+    </details>
+
+    <details open>
+      <summary>Effect <span class="badge" id="fxBadge">live</span></summary>
+      <div class="body">
+        <div class="row">
+          <div class="seg" id="segFx"><button data-v="live">live</button><button data-v="solid">solid</button><button data-v="test">test</button><button data-v="off">off</button></div>
+          <button id="fxPause" title="Pause / play (P)">Pause</button>
+        </div>
+        <div class="row">
+          <button id="fxRipple" title="One ripple at a random LED, like a sensor firing">Ripple</button>
+          <label class="chk small"><input type="checkbox" id="fxAuto"> visitors every</label>
+          <input type="number" id="fxEvery" min="0.5" max="60" step="0.5"><span class="small muted">s</span>
+        </div>
+        <div class="small mono" id="fxStats"></div>
+        <div id="fxParams" class="body" style="padding:0"></div>
+        <div class="row"><button id="fxDefaults">Firmware defaults</button></div>
+      </div>
+    </details>
+
+    <details>
+      <summary>Look</summary>
+      <div class="body">
+        <div class="param"><span>room light</span><input type="range" id="lRoom" min="0" max="1" step="0.01"><span class="pv"></span></div>
+        <div class="param"><span>LED glow</span><input type="range" id="lGlow" min="0.3" max="3" step="0.05"><span class="pv"></span></div>
+        <div class="param"><span>panel glow</span><input type="range" id="lPanel" min="0" max="2" step="0.05"><span class="pv"></span></div>
+        <div class="param" title="light thrown onto the wall / floor"><span>spill</span><input type="range" id="lSpill" min="0" max="2" step="0.05"><span class="pv"></span></div>
+        <div class="param"><span>LED color</span><input type="color" id="lColor"><span></span></div>
+        <label class="chk"><input type="checkbox" id="lDots"> show where dark LEDs are</label>
+        <label class="chk"><input type="checkbox" id="lGrid"> grid on the surface (10 cm)</label>
+        <label class="chk"><input type="checkbox" id="lFrame"> camera frame</label>
+        <label class="chk"><input type="checkbox" id="lPerson"> person for scale (1.65 m)</label>
+      </div>
+    </details>
+  </aside>
+</main>
+
+<script type="module">
+import * as THREE from 'three';
+import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
+import { TransformControls } from 'three/addons/controls/TransformControls.js';
+
+// ── small helpers ────────────────────────────────────────────────────────
+const $ = s => document.querySelector(s);
+const V3 = THREE.Vector3;
+const DEG = Math.PI / 180;
+const clamp = (v, lo, hi) => v < lo ? lo : v > hi ? hi : v;
+const round = (v, d = 1) => { const k = 10 ** d, r = Math.round(v * k) / k; return r === 0 ? 0 : r; };  // also kills -0
+const num = (v, def, lo, hi) => typeof v === 'number' && isFinite(v) ? clamp(v, lo, hi) : def;
+const int = (v, def) => typeof v === 'number' && isFinite(v) ? Math.round(v) : def;
+const isHex = s => typeof s === 'string' && /^#[0-9a-f]{6}$/i.test(s);
+const vec3ok = a => Array.isArray(a) && a.length === 3 && a.every(Number.isFinite);
+const uid = () => Math.random().toString(36).slice(2, 10);
+const newSeed = () => Math.floor(Math.random() * 2 ** 31);
+const f2 = v => v.toFixed(2);
+function el(tag, attrs = {}, ...kids) {
+  const e = document.createElement(tag);
+  for (const [k, v] of Object.entries(attrs)) e.setAttribute(k, v);
+  e.append(...kids);
+  return e;
+}
+function segOn(sel, v) {
+  for (const b of document.querySelectorAll(sel + ' button')) b.classList.toggle('on', b.dataset.v === v);
+}
+function hexToV3(hex, v) {
+  const n = parseInt(hex.slice(1), 16);
+  return v.set((n >> 16 & 255) / 255, (n >> 8 & 255) / 255, (n & 255) / 255);
+}
+// small seeded RNG, so a panel's LED pattern comes back from its seed
+function mulberry32(a) {
+  return () => {
+    a = (a + 0x6D2B79F5) | 0;
+    let t = Math.imul(a ^ (a >>> 15), 1 | a);
+    t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t;
+    return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+  };
+}
+
+// ── constants ────────────────────────────────────────────────────────────
+const FORMAT = 'doce-leds-montage', VERSION = 1;
+const STORE_KEY = 'doce-leds-montage/v1';
+const PER_BOARD = 16, MAX_BOARDS = 16, MAX_RIPPLES = 32, NOISE_ZP = 64;
+const WALL_CY = 1.4, FLOOR_CZ = 1.4;  // pivot of the wall <-> floor swap
+const LIGHT_AHEAD = .25;              // spill light sits this far in front of a panel
+const WARM = new THREE.Color('#ffb36b'), WHITE = new THREE.Color(1, 1, 1);
+const TINTS = [['clear', '#e4f0f3'], ['opal', '#f3efe6'], ['smoke', '#6b6a6e'], ['bronze', '#9a7552'], ['amber', '#ffb25e'], ['blue', '#8bbcff'], ['rose', '#ff9aa8']];
+const ASPECTS = { '16:9': 16 / 9, '4:3': 4 / 3, '1:1': 1, '3:4': 3 / 4, '9:16': 9 / 16, fit: 0 };
+const MODES = ['live', 'solid', 'test', 'off'];
+
+// The firmware's look parameters (esp32S3_leds.ino, params[]). fps and
+// aspect are left out (the page runs at screen rate and takes the aspect
+// from the camera frame), and so is hold (no held sensors here).
+const PARAMS = [
+  ['idle', .10, 0, .5, .005, 3, 'how bright the field breathes at rest', 'resting'],
+  ['breath', 9, 2, 40, .5, 1, 'seconds per breath', 'resting'],
+  ['depth', .60, 0, 1, .01, 2, 'how deep each breath goes', 'resting'],
+  ['drift', .50, 0, 1, .01, 2, 'slow drifting patches of light', 'resting'],
+  ['sway', .35, 0, 1, .01, 2, 'the breath travelling across the space', 'resting'],
+  ['twinkle', .25, 0, 3, .05, 2, 'slow fireflies per second', 'resting'],
+  ['wake', .60, 0, 2, .05, 2, 'how much activity brightens the field', 'resting'],
+  ['calm', 8, 1, 60, .5, 1, 'seconds for the field to settle again', 'resting'],
+  ['speed', .55, .05, 3, .01, 2, 'ripple speed, units per second', 'ripples'],
+  ['width', .10, .02, .6, .005, 3, 'ripple ring width', 'ripples'],
+  ['life', 4, .5, 15, .1, 1, 'ripple lifetime, seconds', 'ripples'],
+  ['amp', .90, 0, 1.5, .01, 2, 'ripple brightness', 'ripples'],
+  ['trail', .25, 0, 1, .01, 2, 'glow left behind the ring', 'ripples'],
+  ['collide', 1.5, 0, 4, .05, 2, 'extra glow where ripples overlap', 'ripples'],
+  ['master', .80, 0, 1, .01, 2, 'overall brightness', 'output'],
+  ['limit', .45, .05, 1, .01, 2, 'max average duty, caps the power draw', 'output'],
+  ['gamma', 2.2, 1, 3, .05, 2, 'brightness curve, higher = deeper darks', 'output'],
+  ['solid', .30, 0, 1, .01, 2, 'level for mode solid', 'output'],
+].map(([name, def, min, max, step, dec, help, group]) => ({ name, def, min, max, step, dec, help, group }));
+const paramDefaults = () => Object.fromEntries(PARAMS.map(q => [q.name, q.def]));
+
+const DEFAULT_LOOK = { roomLight: .3, glow: 1, panelGlow: .5, spill: .6, ledColor: '#ffc98a', dots: true, grid: true, frame: true, person: true };
+
+// ── state ────────────────────────────────────────────────────────────────
+const S = {
+  name: 'montage',
+  surface: 'wall',
+  room: { width: 4, height: 2.8, depth: 4 },
+  camAspect: '16:9',
+  defaults: { w: 30, h: 40, leds: 16 },
+  look: { ...DEFAULT_LOOK },
+  effect: { mode: 'live', auto: true, autoEvery: 4, params: paramDefaults() },
+};
+let panels = [], selected = null, hovered = null;
+let layoutDirty = true, paused = false;
+let currentFile = null, savedSig = null;
+
+// The two surfaces. (a, b) are coordinates in the surface, n is the
+// distance off it. Wall: a = x, b = y (up), n = z. Floor: a = x,
+// b = -z (away from the room), n = y. (a, b) is also what the camera sees.
+const SURF = {
+  wall: {
+    normal: new V3(0, 0, 1),
+    toAB: v => [v.x, v.y], nOf: v => v.z,
+    fromAB: (a, b, n) => new V3(a, b, n),
+    euler: () => new THREE.Euler(0, 0, 0),
+    center: () => [0, WALL_CY],
+    standoff: .03,
+    inside: (a, b, hw, hh) => Math.abs(a) + hw <= S.room.width / 2 && b - hh >= .05 && b + hh <= S.room.height,
+  },
+  floor: {
+    normal: new V3(0, 1, 0),
+    toAB: v => [v.x, -v.z], nOf: v => v.y,
+    fromAB: (a, b, n) => new V3(a, n, -b),
+    euler: () => new THREE.Euler(-Math.PI / 2, 0, 0),
+    center: () => [0, -FLOOR_CZ],
+    standoff: .02,
+    inside: (a, b, hw, hh) => Math.abs(a) + hw <= S.room.width / 2 && b + hh <= -.05 && b - hh >= -S.room.depth,
+  },
+};
+const sf = () => SURF[S.surface];
+const standoff = p => sf().standoff + p.t / 2000;
+
+// ── renderer, scene, camera, controls ────────────────────────────────────
+const stage = $('#stage');
+const renderer = new THREE.WebGLRenderer({ antialias: true, powerPreference: 'high-performance' });
+renderer.setPixelRatio(Math.min(devicePixelRatio, 2));
+renderer.toneMapping = THREE.ACESFilmicToneMapping;
+const canvas = renderer.domElement;
+canvas.tabIndex = 0;
+stage.prepend(canvas);
+
+const scene = new THREE.Scene();
+scene.background = new THREE.Color('#060504');
+const BG0 = new THREE.Color('#050403'), BG1 = new THREE.Color('#2e2a26');
+
+const camera = new THREE.PerspectiveCamera(45, 1, .01, 100);
+camera.position.set(2, 1.9, 4.2);
+const orbit = new OrbitControls(camera, canvas);
+orbit.target.set(0, 1.3, 0);
+orbit.enableDamping = true;
+orbit.dampingFactor = .12;
+// Fusion 360 style: middle drag pans, Shift + middle drag orbits (OrbitControls
+// turns a PAN button into orbit while Shift is held), the wheel zooms toward
+// the cursor. Left is for selecting and dragging panels; Shift + left drag
+// also orbits (set per press, see the pointerdown handler).
+orbit.mouseButtons = { LEFT: null, MIDDLE: THREE.MOUSE.PAN, RIGHT: null };
+orbit.zoomToCursor = true;
+orbit.update();
+
+const tc = new TransformControls(camera, canvas);
+tc.setSize(.85);
+scene.add(tc.getHelper ? tc.getHelper() : tc);
+
+const hemi = new THREE.HemisphereLight(0xfff1e0, 0x15120f, 1);
+const sun = new THREE.DirectionalLight(0xfff4ea, 1);
+sun.position.set(2.5, 4, 3.5);
+scene.add(hemi, sun);
+
+// ── LED sprites ──────────────────────────────────────────────────────────
+// A LED is a camera-facing glow: a small hot core and a halo, both scaled
+// by its brightness. Frosted acrylic spreads the halo and softens the core.
+const LEDU = { uScale: { value: 800 }, uColor: { value: new V3(1, .79, .54) }, uMark: { value: .35 } };
+const LED_VS = /* glsl */`
+  attribute float aBright;
+  uniform float uSize, uScale;
+  varying float vB;
+  void main() {
+    vB = aBright;
+    vec4 mv = modelViewMatrix * vec4(position, 1.0);
+    gl_PointSize = clamp(uSize * uScale / max(-mv.z, 0.01), 2.0, 256.0);
+    // the sprite is flat at the LED's depth: pull it toward the camera by
+    // about its radius, so the wall or floor right behind it doesn't cut the glow
+    mv.xyz += normalize(-mv.xyz) * uSize * 0.6;
+    gl_Position = projectionMatrix * mv;
+  }`;
+const LED_FS = /* glsl */`
+  uniform vec3 uColor;
+  uniform float uFrost, uMark;
+  varying float vB;
+  void main() {
+    vec2 q = gl_PointCoord * 2.0 - 1.0;
+    float r2 = dot(q, q);
+    if (r2 > 1.0) discard;
+    float halo = exp(-r2 * mix(9.0, 3.5, uFrost)) * (1.0 - r2);
+    float core = exp(-r2 * mix(220.0, 45.0, uFrost));
+    vec3 c = uColor * halo * vB * mix(0.9, 1.3, uFrost)
+           + mix(uColor, vec3(1.0), 0.6) * core * vB * mix(1.6, 0.6, uFrost);
+    c += vec3(0.55, 0.5, 0.45) * uMark * (1.0 - smoothstep(0.004, 0.012, r2));  // where the LED is, lit or not
+    gl_FragColor = vec4(c, 1.0);
+  }`;
+
+// ── room ─────────────────────────────────────────────────────────────────
+const wallMat = new THREE.MeshStandardMaterial({ color: '#3a3631', roughness: .95 });
+const floorMat = new THREE.MeshStandardMaterial({ color: '#2a2622', roughness: .9 });
+const personMat = new THREE.MeshStandardMaterial({ color: '#6f6961', roughness: .8 });
+const gridMinor = new THREE.LineBasicMaterial({ color: '#9a9085', transparent: true, opacity: .12, depthWrite: false });
+const gridMajor = new THREE.LineBasicMaterial({ color: '#c9bba8', transparent: true, opacity: .28, depthWrite: false });
+const roomG = new THREE.Group();
+scene.add(roomG);
+const grids = { wall: null, floor: null };
+let person = null;
+
+function makeGrid(kind, W, L) {
+  const minor = [], major = [], step = .1, e = .0015;
+  const put = (arr, a0, b0, a1, b1) => kind === 'wall' ? arr.push(a0, b0, e, a1, b1, e) : arr.push(a0, e, b0, a1, e, b1);
+  for (let i = Math.ceil(-W / 2 / step - 1e-9); i * step <= W / 2 + 1e-9; i++) put(i % 5 ? minor : major, i * step, 0, i * step, L);
+  for (let j = 0; j * step <= L + 1e-9; j++) put(j % 5 ? minor : major, -W / 2, j * step, W / 2, j * step);
+  const g = new THREE.Group();
+  for (const [arr, mat] of [[minor, gridMinor], [major, gridMajor]]) {
+    const geo = new THREE.BufferGeometry();
+    geo.setAttribute('position', new THREE.Float32BufferAttribute(arr, 3));
+    g.add(new THREE.LineSegments(geo, mat));
+  }
+  return g;
+}
+
+function makePerson() {
+  const g = new THREE.Group();
+  const body = new THREE.Mesh(new THREE.CapsuleGeometry(.17, 1.06, 6, 16), personMat);
+  body.position.y = .70;
+  const head = new THREE.Mesh(new THREE.SphereGeometry(.105, 20, 14), personMat);
+  head.position.y = 1.54;
+  g.add(body, head);
+  return g;
+}
+
+function buildRoom() {
+  roomG.traverse(o => o.geometry && o.geometry.dispose());
+  roomG.clear();
+  const { width: W, height: H, depth: D } = S.room;
+  const wall = new THREE.Mesh(new THREE.PlaneGeometry(W, H), wallMat);
+  wall.position.set(0, H / 2, 0);
+  const floor = new THREE.Mesh(new THREE.PlaneGeometry(W, D), floorMat);
+  floor.rotation.x = -Math.PI / 2;
+  floor.position.set(0, 0, D / 2);
+  grids.wall = makeGrid('wall', W, H);
+  grids.floor = makeGrid('floor', W, D);
+  person = makePerson();
+  person.position.set(Math.max(.4, W / 2 - .35), 0, Math.min(D - .3, .9));
+  roomG.add(wall, floor, grids.wall, grids.floor, person);
+  updateSurfaceVisuals();
+}
+
+function updateSurfaceVisuals() {
+  if (grids.wall) {
+    grids.wall.visible = S.look.grid && S.surface === 'wall';
+    grids.floor.visible = S.look.grid && S.surface === 'floor';
+  }
+  if (person) person.visible = S.look.person;
+  segOn('#segSurface', S.surface);
+}
+
+function applyRoomLight() {
+  const k = S.look.roomLight;
+  hemi.intensity = .08 + 1.5 * k;
+  sun.intensity = 1.6 * k;
+  scene.background.lerpColors(BG0, BG1, k);
+}
+
+// camera frame, drawn on the surface
+const frameLine = new THREE.Line(
+  new THREE.BufferGeometry().setAttribute('position', new THREE.BufferAttribute(new Float32Array(15), 3)),
+  new THREE.LineDashedMaterial({ color: '#ffb36b', dashSize: .05, gapSize: .035, transparent: true, opacity: .6, depthWrite: false }));
+frameLine.frustumCulled = false;
+frameLine.visible = false;
+scene.add(frameLine);
+
+// ── panels ───────────────────────────────────────────────────────────────
+const BOX = new THREE.BoxGeometry(1, 1, 1);
+const EDGES = new THREE.EdgesGeometry(BOX);
+
+function nextFreeBoard() {
+  const used = new Set(panels.map(p => p.board));
+  for (let b = 0; b < MAX_BOARDS; b++) if (!used.has(b)) return b;
+  return MAX_BOARDS - 1;
+}
+function nextName() {
+  const names = new Set(panels.map(p => p.name));
+  let k = 1;
+  while (names.has('panel ' + k)) k++;
+  return 'panel ' + k;
+}
+function validUV(uv) {
+  if (!Array.isArray(uv) || !uv.every(q => Array.isArray(q) && q.length >= 2 && Number.isFinite(q[0]) && Number.isFinite(q[1]))) return null;
+  return uv.map(q => [clamp(q[0], 0, 1), clamp(q[1], 0, 1)]);
+}
+
+function makePanel(d = {}) {
+  const D = S.defaults, L = d.leds || {};
+  const p = {
+    id: typeof d.id === 'string' && d.id ? d.id : uid(),
+    name: typeof d.name === 'string' && d.name ? d.name : nextName(),
+    board: clamp(int(d.board, nextFreeBoard()), 0, MAX_BOARDS - 1),
+    w: num(d.w, D.w, 2, 400), h: num(d.h, D.h, 2, 400), t: num(d.t, 3, .5, 50),
+    opacity: num(d.opacity, .35, 0, 1), frost: num(d.frost, .2, 0, 1),
+    tint: isHex(d.tint) ? d.tint : TINTS[0][1],
+    leds: {
+      count: clamp(int(L.count, D.leds), 1, PER_BOARD),
+      seed: int(L.seed, newSeed()) >>> 0,
+      spread: num(L.spread, .6, 0, 1),
+      margin: num(L.margin, 2, 0, 50),
+      uv: validUV(L.uv),
+    },
+    ch0: 0, ledStart: 0,
+  };
+  p.obj = new THREE.Group();
+  p.mat = new THREE.MeshPhysicalMaterial({ transparent: true, side: THREE.DoubleSide, depthWrite: false, metalness: 0, clearcoatRoughness: .15 });
+  p.mesh = new THREE.Mesh(BOX, p.mat);
+  p.mesh.userData.panel = p;
+  p.mesh.renderOrder = 1;
+  p.edgeMat = new THREE.LineBasicMaterial({ transparent: true, depthWrite: false });
+  p.edges = new THREE.LineSegments(EDGES, p.edgeMat);
+  p.edges.renderOrder = 1;
+  p.ledMat = new THREE.ShaderMaterial({
+    uniforms: { uScale: LEDU.uScale, uColor: LEDU.uColor, uMark: LEDU.uMark, uSize: { value: .06 }, uFrost: { value: 0 } },
+    vertexShader: LED_VS, fragmentShader: LED_FS,
+    transparent: true, depthWrite: false, blending: THREE.AdditiveBlending,
+  });
+  p.points = new THREE.Points(new THREE.BufferGeometry(), p.ledMat);
+  p.points.renderOrder = 2;
+  p.points.frustumCulled = false;
+  p.light = new THREE.PointLight(0xffffff, 0, 2.5, 2);
+  p.light.position.set(0, 0, LIGHT_AHEAD);
+  p.obj.add(p.mesh, p.edges, p.points, p.light);
+
+  const s = sf();
+  if (vec3ok(d.rot)) p.obj.rotation.set(d.rot[0] * DEG, d.rot[1] * DEG, d.rot[2] * DEG);
+  else p.obj.rotation.copy(s.euler());
+  if (vec3ok(d.pos)) p.obj.position.fromArray(d.pos);
+  else { const [a, b] = s.center(); p.obj.position.copy(s.fromAB(a, b, standoff(p))); }
+
+  panels.push(p);
+  scene.add(p.obj);
+  applySize(p);
+  applyLook(p);
+  return p;
+}
+
+function removePanel(p) {
+  if (p === selected) select(null);
+  if (p === hovered) hovered = null;
+  scene.remove(p.obj);
+  p.mat.dispose(); p.edgeMat.dispose(); p.ledMat.dispose();
+  p.points.geometry.dispose();
+  p.light.dispose();
+  panels.splice(panels.indexOf(p), 1);
+  layoutDirty = true;
+}
+
+function setPanels(list) {
+  for (const p of [...panels]) removePanel(p);
+  hovered = null;
+  for (const d of list) if (d && typeof d === 'object') makePanel(d);
+  layoutDirty = true;
+}
+
+function ser(p) {
+  const o = p.obj;
+  return {
+    id: p.id, name: p.name, board: p.board,
+    pos: [round(o.position.x, 4), round(o.position.y, 4), round(o.position.z, 4)],
+    rot: [round(o.rotation.x / DEG, 3), round(o.rotation.y / DEG, 3), round(o.rotation.z / DEG, 3)],
+    w: p.w, h: p.h, t: p.t, opacity: p.opacity, frost: p.frost, tint: p.tint,
+    leds: {
+      count: p.leds.count, seed: p.leds.seed, spread: p.leds.spread, margin: p.leds.margin,
+      uv: p.leds.uv.map(([u, v]) => [round(u, 4), round(v, 4)]),
+    },
+  };
+}
+
+function applySize(p) {
+  const sx = p.w / 100, sy = p.h / 100, sz = p.t / 1000;
+  p.mesh.scale.set(sx, sy, sz);
+  p.edges.scale.set(sx, sy, sz);
+  buildLeds(p);
+}
+
+function applyLook(p) {
+  p.mat.color.set(p.tint);
+  p.mat.opacity = p.opacity;
+  p.mat.roughness = .06 + .8 * p.frost;
+  p.mat.clearcoat = .1 + .5 * (1 - p.frost);
+  p.mat.emissive.set(S.look.ledColor);
+  p.edgeBase = new THREE.Color(p.tint).lerp(WHITE, .55);
+  p.ledMat.uniforms.uFrost.value = p.frost;
+  p.ledMat.uniforms.uSize.value = .06 * S.look.glow * (1 + .8 * p.frost);
+  p.light.color.set(S.look.ledColor);
+  styleEdges(p);
+}
+
+function applyLookAll() {
+  applyRoomLight();
+  hexToV3(S.look.ledColor, LEDU.uColor.value);
+  LEDU.uMark.value = S.look.dots ? .35 : 0;
+  for (const p of panels) applyLook(p);
+  frameLine.visible = S.look.frame && LED.n > 0;
+  updateSurfaceVisuals();
+}
+
+function styleEdges(p) {
+  const sel = p === selected;
+  p.edgeMat.color.copy(sel ? WARM : p.edgeBase);
+  p.edgeMat.opacity = sel ? 1 : p === hovered ? .9 : .45;
+}
+
+// ── LED positions in a panel ─────────────────────────────────────────────
+// Mitchell's best candidate: each new LED is the one, out of k random
+// tries, farthest from the LEDs already there. k = 1 is plain random; a
+// bigger k spreads them out evenly while still looking random. Positions
+// are u, v in 0..1 inside the margins, so resizing a panel keeps them.
+function genUV(count, rnd, spread, aspect, start = []) {
+  const pts = start.slice(0, count), k = 1 + Math.round(spread * 24);
+  while (pts.length < count) {
+    let best = null, bestD = -1;
+    const tries = pts.length ? k : 1;
+    for (let c = 0; c < tries; c++) {
+      const u = rnd(), v = rnd();
+      let d = Infinity;
+      for (const q of pts) {
+        const du = (u - q[0]) * aspect, dv = v - q[1], dd = du * du + dv * dv;
+        if (dd < d) d = dd;
+      }
+      if (d > bestD) { bestD = d; best = [u, v]; }
+    }
+    pts.push(best);
+  }
+  return pts;
+}
+
+function ledMargin(p) {
+  return Math.max(0, Math.min(p.leds.margin, p.w / 2 - .5, p.h / 2 - .5));
+}
+
+// regen: new pattern from the seed. Otherwise keep the LEDs there, drop
+// the extra ones or add new ones next to them when the count changed.
+function buildLeds(p, regen = false) {
+  const L = p.leds, m = ledMargin(p);
+  const uw = p.w - 2 * m, vh = p.h - 2 * m, asp = uw / Math.max(vh, .01);
+  if (regen || !L.uv) L.uv = genUV(L.count, mulberry32(L.seed), L.spread, asp);
+  else if (L.uv.length > L.count) L.uv = L.uv.slice(0, L.count);
+  else if (L.uv.length < L.count) L.uv = genUV(L.count, mulberry32((L.seed ^ Math.imul(L.uv.length, 0x9e3779b1)) >>> 0), L.spread, asp, L.uv);
+
+  const loc = new Float32Array(L.count * 3);
+  L.uv.forEach(([u, v], j) => {
+    loc[j * 3] = (-p.w / 2 + m + u * uw) / 100;
+    loc[j * 3 + 1] = (-p.h / 2 + m + v * vh) / 100;
+  });
+  p.ledLocal = loc;
+  const g = new THREE.BufferGeometry();
+  g.setAttribute('position', new THREE.BufferAttribute(loc, 3));
+  p.bright = new THREE.BufferAttribute(new Float32Array(L.count), 1);
+  p.bright.setUsage(THREE.DynamicDrawUsage);
+  g.setAttribute('aBright', p.bright);
+  p.points.geometry.dispose();
+  p.points.geometry = g;
+  layoutDirty = true;
+}
+
+// ── boards ───────────────────────────────────────────────────────────────
+// LED index on the device = board * 16 + channel. Panels sharing a board
+// take its channels in panel order.
+function updateBoards() {
+  const used = new Array(MAX_BOARDS).fill(0);
+  for (const p of panels) { p.ch0 = used[p.board]; used[p.board] += p.leds.count; }
+  const n = used.reduce((s, x) => s + x, 0);
+  const top = used.reduce((m, x, b) => x ? b : m, -1);
+  const warns = [];
+  used.forEach((x, b) => { if (x > PER_BOARD) warns.push(`board ${b} has ${x} LEDs, it only has 16 channels`); });
+  for (let b = 0; b < top; b++) if (!used[b]) warns.push(`board ${b} has no panel (the firmware counts boards 0…${top})`);
+  $('#stats').textContent = `${panels.length} panel${panels.length === 1 ? '' : 's'} · ${n} LEDs · modules ${top + 1}`;
+  $('#warn').replaceChildren(...warns.map(w => el('div', {}, '⚠ ' + w)));
+  layoutDirty = true;
+  renderChips();
+  fillChan();
+}
+
+// ── layout: what the camera sees ─────────────────────────────────────────
+// All LEDs, in order, with their world position and the firmware's x, y:
+// the camera frame is fitted around the LEDs (plus a margin) at the chosen
+// aspect, and -1..1 spans it, like the camera calibration on the page.
+const LED = { n: -1 };
+function allocLeds(n) {
+  const F = () => new Float32Array(n);
+  Object.assign(LED, {
+    n, wx: F(), wy: F(), wz: F(), a: F(), b: F(), lx: F(), ly: F(),
+    twAge: F(), twDur: F(), level: F(), disp: F(), ch: new Int16Array(n), panel: new Array(n),
+  });
+}
+allocLeds(0);
+const layout = { cx: 0, cy: WALL_CY, hw: .8, hh: .45, aspect: 16 / 9 };
+const tmp = new V3();
+
+function computeLayout() {
+  layoutDirty = false;
+  let n = 0;
+  for (const p of panels) { p.ledStart = n; n += p.leds.count; }
+  if (n !== LED.n) allocLeds(n);
+  const s = sf();
+  let minA = Infinity, maxA = -Infinity, minB = Infinity, maxB = -Infinity, k = 0;
+  for (const p of panels) {
+    p.obj.updateMatrixWorld(true);
+    const loc = p.ledLocal;
+    for (let j = 0; j < p.leds.count; j++, k++) {
+      tmp.set(loc[j * 3], loc[j * 3 + 1], loc[j * 3 + 2]).applyMatrix4(p.obj.matrixWorld);
+      LED.wx[k] = tmp.x; LED.wy[k] = tmp.y; LED.wz[k] = tmp.z;
+      const [a, b] = s.toAB(tmp);
+      LED.a[k] = a; LED.b[k] = b;
+      LED.panel[k] = p; LED.ch[k] = p.ch0 + j;
+      if (a < minA) minA = a; if (a > maxA) maxA = a;
+      if (b < minB) minB = b; if (b > maxB) maxB = b;
+    }
+  }
+  let cx, cy, hw, hh;
+  if (!n) {
+    [cx, cy] = s.center(); hw = .8; hh = .45;
+  } else {
+    const spanA = maxA - minA, spanB = maxB - minB;
+    const pad = Math.max(.05, .06 * Math.max(spanA, spanB));
+    hw = Math.max(spanA / 2 + pad, .05); hh = Math.max(spanB / 2 + pad, .05);
+    const A = ASPECTS[S.camAspect] || 0;
+    if (A > 0) { if (hw / hh > A) hh = hw / A; else hw = hh * A; }
+    else { if (hw / hh > 4) hh = hw / 4; if (hh / hw > 4) hw = hh / 4; }  // the firmware's aspect is 0.25..4
+    cx = (minA + maxA) / 2; cy = (minB + maxB) / 2;
+  }
+  Object.assign(layout, { cx, cy, hw, hh, aspect: clamp(hw / hh, .25, 4) });
+  for (let i = 0; i < n; i++) {
+    LED.lx[i] = (LED.a[i] - cx) / hw;
+    LED.ly[i] = (LED.b[i] - cy) / hh;
+  }
+
+  const pos = frameLine.geometry.attributes.position;
+  [[-1, -1], [1, -1], [1, 1], [-1, 1], [-1, -1]].forEach(([u, v], i) => {
+    const w = s.fromAB(cx + u * hw, cy + v * hh, .004);
+    pos.setXYZ(i, w.x, w.y, w.z);
+  });
+  pos.needsUpdate = true;
+  frameLine.computeLineDistances();
+  frameLine.visible = S.look.frame && n > 0;
+  $('#sFrame').textContent = n
+    ? `camera frame ${(2 * hw).toFixed(2)} × ${(2 * hh).toFixed(2)} m · aspect ${layout.aspect.toFixed(2)} · 1 unit = ${(hh * 100).toFixed(0)} cm`
+    : 'no LEDs yet';
+}
+
+// ── the firmware's look ──────────────────────────────────────────────────
+// Port of stepRipples / stepWorld / renderLive / toDuty. disp[] is the
+// perceived brightness the firmware streams to its page (before gamma,
+// after the power limit), which is also what a screen should show.
+const SIM = { excite: 0, breathPhase: 0, sway: 0, noiseT: 0, testT: 0, ripples: [], duty: 0, autoIn: 1.5 };
+
+function hash3(x, y, z) {
+  let h = Math.imul(x, 0x8da6b343) ^ Math.imul(y, 0xd8163841) ^ Math.imul(z, 0xcb1ab31f);
+  h ^= h >>> 15; h = Math.imul(h, 0x2c1b3c6d);
+  h ^= h >>> 12; h = Math.imul(h, 0x297a2d39);
+  h ^= h >>> 15;
+  return (h >>> 8) / 16777216;
+}
+const smooth01 = t => t * t * (3 - 2 * t);
+const lerp = (a, b, t) => a + (b - a) * t;
+function noise3(x, y, z) {
+  const xi = Math.floor(x), yi = Math.floor(y), zi = Math.floor(z);
+  const u = smooth01(x - xi), v = smooth01(y - yi), w = smooth01(z - zi);
+  const z0 = zi & (NOISE_ZP - 1), z1 = (zi + 1) & (NOISE_ZP - 1);
+  const a = lerp(lerp(hash3(xi, yi, z0), hash3(xi + 1, yi, z0), u), lerp(hash3(xi, yi + 1, z0), hash3(xi + 1, yi + 1, z0), u), v);
+  const b = lerp(lerp(hash3(xi, yi, z1), hash3(xi + 1, yi, z1), u), lerp(hash3(xi, yi + 1, z1), hash3(xi + 1, yi + 1, z1), u), v);
+  return lerp(a, b, w);
+}
+function breathCurve(u) {
+  u -= Math.floor(u);
+  const s = u < .4 ? u / .4 * .5 : .5 + (u - .4) / .6 * .5;
+  return .5 - .5 * Math.cos(2 * Math.PI * s);
+}
+
+function spawnRipple(x, y, amp) {
+  const R = SIM.ripples;
+  if (R.length >= MAX_RIPPLES) {
+    let k = 0;
+    for (let i = 1; i < R.length; i++) if (R[i].age > R[k].age) k = i;
+    R.splice(k, 1);
+  }
+  R.push({ x, y, age: 0, amp, env: 0, rad: 0 });
+  SIM.excite = Math.min(1, SIM.excite + .25);
+}
+
+function randomRipple() {
+  if (!LED.n) return;
+  const i = Math.floor(Math.random() * LED.n);
+  spawnRipple(LED.lx[i] + (Math.random() - .5) * .1, LED.ly[i] + (Math.random() - .5) * .1, S.effect.params.amp);
+}
+
+function simulate(dt) {
+  const n = LED.n, P = S.effect.params, mode = S.effect.mode;
+  if (S.effect.auto && n && mode === 'live') {
+    SIM.autoIn -= dt;
+    if (SIM.autoIn <= 0) { SIM.autoIn = S.effect.autoEvery * (.5 + Math.random()); randomRipple(); }
+  }
+
+  // stepRipples
+  const life = P.life, speed = P.speed, kept = [];
+  for (const r of SIM.ripples) {
+    r.age += dt;
+    if (r.age >= life) continue;
+    const f = 1 - r.age / life;
+    r.env = r.amp * f * f;
+    r.rad = speed * r.age;
+    kept.push(r);
+  }
+  SIM.ripples = kept;
+
+  // stepWorld
+  SIM.excite *= Math.exp(-dt / P.calm);
+  SIM.breathPhase += dt / P.breath * (1 + .6 * SIM.excite);
+  SIM.breathPhase -= Math.floor(SIM.breathPhase);
+  SIM.sway += dt * .021;
+  if (SIM.sway > 2 * Math.PI) SIM.sway -= 2 * Math.PI;
+  SIM.noiseT += dt * .05;
+  if (SIM.noiseT >= NOISE_ZP) SIM.noiseT -= NOISE_ZP;
+
+  if (mode === 'live') renderLive(n, dt);
+  else if (mode === 'solid') LED.level.fill(P.solid);
+  else if (mode === 'test') {
+    SIM.testT += dt;
+    if (SIM.testT > 1000) SIM.testT = 0;
+    const k = Math.floor(SIM.testT / .12) % PER_BOARD;
+    for (let i = 0; i < n; i++) LED.level[i] = LED.ch[i] % PER_BOARD === k ? 1 : 0;
+  } else LED.level.fill(0);
+  toDuty(n);
+}
+
+function renderLive(n, dt) {
+  const P = S.effect.params, aspect = layout.aspect;
+  const idleBase = P.idle, idle = idleBase * (1 + P.wake * SIM.excite);
+  const depth = P.depth, drift = P.drift, sway = P.sway;
+  const width = P.width, trail = P.trail, collide = P.collide;
+  const invW = 1 / width, inv4W = 1 / (4 * width);
+  const ca = Math.cos(SIM.sway), sa = Math.sin(SIM.sway);
+
+  if (P.twinkle > 0 && n && Math.random() < P.twinkle * dt) {
+    const i = Math.floor(Math.random() * n);
+    if (LED.twDur[i] <= 0) { LED.twDur[i] = 2.5 + 3.5 * Math.random(); LED.twAge[i] = 0; }
+  }
+
+  const R = SIM.ripples;
+  for (let i = 0; i < n; i++) {
+    const x = LED.lx[i], y = LED.ly[i];
+    const along = x * aspect * ca + y * sa;
+    const b = breathCurve(SIM.breathPhase - .25 * sway * along);
+    let w = idle * (1 - depth * (1 - b));
+    if (drift > 0) {
+      const nz = noise3(x * aspect * 1.3 + 17, y * 1.3 + 5, SIM.noiseT);
+      w *= 1 - drift + drift * (.3 + 1.4 * nz);
+    }
+    if (LED.twDur[i] > 0) {
+      LED.twAge[i] += dt;
+      const s = LED.twAge[i] / LED.twDur[i];
+      if (s >= 1) LED.twDur[i] = 0;
+      else { const e = Math.sin(Math.PI * s); w += idleBase * 1.4 * e * e; }
+    }
+    let sum = 0, sq = 0;
+    for (const r of R) {
+      const dx = (x - r.x) * aspect, dy = y - r.y;
+      const off = Math.sqrt(dx * dx + dy * dy) - r.rad;  // + ahead of the ring
+      if (off > 3 * width) continue;
+      let a = 0;
+      if (off > -3 * width) { const z = off * invW; a = Math.exp(-z * z); }
+      if (off < 0 && trail > 0) a += trail * Math.exp(off * inv4W);
+      a *= r.env;
+      sum += a;
+      sq += a * a;
+    }
+    LED.level[i] = w + sum + collide * .5 * (sum * sum - sq);
+  }
+}
+
+function toDuty(n) {
+  const P = S.effect.params, g = P.gamma, master = P.master, limit = P.limit;
+  let sum = 0;
+  for (let i = 0; i < n; i++) {
+    const p = clamp(LED.level[i], 0, 1) * master;
+    LED.disp[i] = p;
+    const d = Math.pow(p, g);
+    LED.level[i] = d;
+    sum += d;
+  }
+  const avg = n ? sum / n : 0;
+  const scale = avg > limit ? limit / avg : 1;
+  if (scale < 1) {
+    const ps = Math.pow(scale, 1 / g);
+    for (let i = 0; i < n; i++) LED.disp[i] *= ps;
+  }
+  SIM.duty = avg * scale;
+}
+
+// brightness -> sprites, panel glow, light on the wall
+function pushLeds() {
+  const L = S.look;
+  for (const p of panels) {
+    const arr = p.bright.array, c = p.leds.count;
+    let s = 0;
+    for (let j = 0; j < c; j++) { const v = LED.disp[p.ledStart + j] || 0; arr[j] = v; s += v; }
+    p.bright.needsUpdate = true;
+    const avg = c ? s / c : 0;
+    p.mat.emissiveIntensity = avg * L.panelGlow * 1.5;
+    p.light.intensity = avg * L.spill * 4;
+  }
+}
+
+function touchAt(point) {
+  if (!point) return;
+  const [a, b] = sf().toAB(point);
+  spawnRipple((a - layout.cx) / layout.hw, (b - layout.cy) / layout.hh, S.effect.params.amp);
+  if (S.effect.mode !== 'live') toast('ripples only show in live mode');
+}
+
+// ── selection & panel form ───────────────────────────────────────────────
+function select(p) {
+  selected = p || null;
+  if (selected) tc.attach(selected.obj); else tc.detach();
+  for (const q of panels) styleEdges(q);
+  fillPanelForm();
+}
+
+function renderChips() {
+  $('#chips').replaceChildren(...panels.map(p => {
+    const b = el('button', { class: 'chip' + (p === selected ? ' on' : ''), title: `board ${p.board}` }, p.name);
+    b.addEventListener('click', () => select(p));
+    return b;
+  }));
+}
+
+function fillPosRot(p) {
+  const o = p.obj;
+  $('#pPx').value = round(o.position.x * 100, 1);
+  $('#pPy').value = round(o.position.y * 100, 1);
+  $('#pPz').value = round(o.position.z * 100, 1);
+  $('#pRx').value = round(o.rotation.x / DEG, 1);
+  $('#pRy').value = round(o.rotation.y / DEG, 1);
+  $('#pRz').value = round(o.rotation.z / DEG, 1);
+}
+
+function fillChan() {
+  const p = selected;
+  if (!p) return;
+  const c0 = p.ch0, c1 = p.ch0 + p.leds.count - 1, over = c1 >= PER_BOARD;
+  const e = $('#pChan');
+  e.textContent = `address 0x${(0x40 + p.board).toString(16)} · channels ${c0}–${c1} · LEDs ${p.board * PER_BOARD + c0}–${p.board * PER_BOARD + c1}`
+    + (over ? ' · more than the board has!' : '');
+  e.style.color = over ? 'var(--bad)' : '';
+}
+
+const panelFillers = [];
+function fillPanelForm() {
+  const p = selected;
+  $('#noSel').hidden = !!p;
+  $('#selForm').hidden = !p;
+  $('#panelBadge').textContent = p ? p.name : 'none';
+  $('#bDup').disabled = $('#bDel').disabled = !p;
+  renderChips();
+  if (!p) return;
+  $('#pName').value = p.name;
+  $('#pBoard').value = String(p.board);
+  fillPosRot(p);
+  $('#pW').value = p.w;
+  $('#pH').value = p.h;
+  $('#pT').value = p.t;
+  $('#pTint').value = p.tint;
+  for (const f of panelFillers) f();
+  fillChan();
+}
+
+function onPanelMoved() {
+  layoutDirty = true;
+  if (selected) fillPosRot(selected);
+  scheduleLocal();
+}
+
+// ── editing ──────────────────────────────────────────────────────────────
+function footprint(p) {
+  p.obj.updateMatrixWorld(true);
+  const s = sf();
+  let a0 = Infinity, a1 = -Infinity, b0 = Infinity, b1 = -Infinity;
+  for (const x of [-.5, .5]) for (const y of [-.5, .5]) {
+    tmp.set(x * p.w / 100, y * p.h / 100, 0).applyMatrix4(p.obj.matrixWorld);
+    const [a, b] = s.toAB(tmp);
+    a0 = Math.min(a0, a); a1 = Math.max(a1, a); b0 = Math.min(b0, b); b1 = Math.max(b1, b);
+  }
+  return { a0, a1, b0, b1 };
+}
+
+// A spot near (a0, b0) on the surface, inside the room, not overlapping
+// any of `others`.
+function findFreeSpot(hw, hh, a0, b0, others, gap = .04) {
+  const s = sf();
+  const free = (a, b) => s.inside(a, b, hw, hh)
+    && others.every(f => a + hw + gap <= f.a0 || a - hw - gap >= f.a1 || b + hh + gap <= f.b0 || b - hh - gap >= f.b1);
+  if (free(a0, b0)) return [a0, b0];
+  for (let i = 1; i < 900; i++) {
+    const r = .05 + i * .006, t = Math.random() * 2 * Math.PI;
+    const a = a0 + Math.cos(t) * r, b = b0 + Math.sin(t) * r;
+    if (free(a, b)) return [a, b];
+  }
+  return [a0, b0];
+}
+
+function placeNear(p, a0, b0) {
+  const s = sf(), f = footprint(p);
+  const others = panels.filter(q => q !== p).map(footprint);
+  const [a, b] = findFreeSpot((f.a1 - f.a0) / 2, (f.b1 - f.b0) / 2, a0, b0, others);
+  p.obj.position.copy(s.fromAB(a, b, s.nOf(p.obj.position)));
+}
+
+function addPanel() {
+  const s = sf(), p = makePanel({});
+  const [ta, tb] = s.toAB(orbit.target);
+  const room = S.room;
+  const a0 = clamp(ta, -room.width / 2 + .3, room.width / 2 - .3);
+  const b0 = S.surface === 'wall' ? clamp(tb, .4, room.height - .3) : clamp(tb, -room.depth + .3, -.4);
+  placeNear(p, a0, b0);
+  updateBoards();
+  select(p);
+  commit();
+}
+
+function duplicate() {
+  if (!selected) return;
+  const src = selected, d = ser(src);
+  delete d.id;
+  d.name = nextName();
+  d.board = nextFreeBoard();
+  d.leds.seed = newSeed();
+  d.leds.uv = null;
+  const p = makePanel(d);
+  const f = footprint(src), [a, b] = sf().toAB(src.obj.position);
+  placeNear(p, a + (f.a1 - f.a0) + .05, b);
+  updateBoards();
+  select(p);
+  commit();
+}
+
+function deleteSelected() {
+  if (!selected) return;
+  const name = selected.name;
+  removePanel(selected);
+  updateBoards();
+  commit();
+  toast(`deleted ${name} · Ctrl+Z brings it back`);
+}
+
+function nudge(da, db, dn) {
+  const p = selected;
+  if (!p) return;
+  const s = sf(), [a, b] = s.toAB(p.obj.position);
+  p.obj.position.copy(s.fromAB(a + da, b + db, s.nOf(p.obj.position) + dn));
+  onPanelMoved();
+  commitSoon();
+}
+
+function layFlat(p) {
+  p.obj.rotation.copy(sf().euler());
+  const s = sf(), [a, b] = s.toAB(p.obj.position);
+  p.obj.position.copy(s.fromAB(a, b, standoff(p)));
+  onPanelMoved();
+}
+
+// Wall <-> floor: the whole montage turns 90° about a horizontal axis, so
+// what was up the wall goes away from the room on the floor (that's also
+// how the camera, looking down, sees it).
+function setSurface(name) {
+  if (name === S.surface || !SURF[name]) return;
+  const M = new THREE.Matrix4().makeTranslation(0, 0, FLOOR_CZ)
+    .multiply(new THREE.Matrix4().makeRotationX(-Math.PI / 2))
+    .multiply(new THREE.Matrix4().makeTranslation(0, -WALL_CY, 0));
+  if (name === 'wall') M.invert();
+  const scale = new V3();
+  for (const p of panels) {
+    p.obj.updateMatrix();
+    new THREE.Matrix4().multiplyMatrices(M, p.obj.matrix).decompose(p.obj.position, p.obj.quaternion, scale);
+  }
+  S.surface = name;
+  updateSurfaceVisuals();
+  layoutDirty = true;
+  if (selected) fillPosRot(selected);
+  commit();
+  viewTo('3d');
+}
+
+function arrangeScatter(doCommit = true) {
+  if (!panels.length) return;
+  const s = sf(), gap = Math.max(.02, num(+$('#aGap').value, 10, 0, 200) / 100);
+  const [ca, cb] = s.center();
+  const area = panels.reduce((t, p) => t + (p.w / 100 + gap) * (p.h / 100 + gap), 0);
+  const H = Math.sqrt(area * 1.9 / 1.6), W = H * 1.6;
+  const placed = [];
+  for (const p of [...panels].sort(() => Math.random() - .5)) {
+    const hw = p.w / 200, hh = p.h / 200;
+    let a = ca, b = cb;
+    for (let i = 0; i < 600; i++) {
+      const grow = 1 + i / 200;
+      a = ca + (Math.random() - .5) * Math.max(0, W * grow - 2 * hw);
+      b = cb + (Math.random() - .5) * Math.max(0, H * grow - 2 * hh);
+      if (placed.every(f => a + hw + gap <= f.a0 || a - hw - gap >= f.a1 || b + hh + gap <= f.b0 || b - hh - gap >= f.b1)) break;
+    }
+    placed.push({ a0: a - hw, a1: a + hw, b0: b - hh, b1: b + hh });
+    p.obj.rotation.copy(s.euler());
+    p.obj.position.copy(s.fromAB(a, b, standoff(p)));
+  }
+  layoutDirty = true;
+  if (selected) fillPosRot(selected);
+  if (doCommit) { commit(); viewTo(faceView()); }
+}
+const faceView = () => S.surface === 'wall' ? 'front' : 'top';
+
+function arrangeGrid() {
+  if (!panels.length) return;
+  const s = sf(), [ca, cb] = s.center();
+  const cols = clamp(Math.round(+$('#aCols').value) || 4, 1, 16);
+  const gap = num(+$('#aGap').value, 10, 0, 200) / 100;
+  const list = [...panels].sort((p, q) => p.board - q.board || p.ch0 - q.ch0);
+  const cw = Math.max(...list.map(p => p.w)) / 100, ch = Math.max(...list.map(p => p.h)) / 100;
+  const rows = Math.ceil(list.length / cols);
+  const H = rows * ch + (rows - 1) * gap;
+  list.forEach((p, i) => {
+    const r = Math.floor(i / cols), c = i % cols;
+    const inRow = Math.min(cols, list.length - r * cols);
+    const rowW = inRow * cw + (inRow - 1) * gap;
+    const a = ca - rowW / 2 + cw / 2 + c * (cw + gap);
+    const b = cb + H / 2 - ch / 2 - r * (ch + gap);
+    p.obj.rotation.copy(s.euler());
+    p.obj.position.copy(s.fromAB(a, b, standoff(p)));
+  });
+  layoutDirty = true;
+  if (selected) fillPosRot(selected);
+  commit();
+  viewTo(faceView());
+}
+
+// ── views ────────────────────────────────────────────────────────────────
+let tween = null;
+function montageBox(onlySelected) {
+  const box = new THREE.Box3();
+  for (const p of onlySelected && selected ? [selected] : panels) {
+    p.obj.updateMatrixWorld(true);  // expandByObject doesn't update parents
+    box.expandByObject(p.mesh);
+  }
+  if (box.isEmpty()) {
+    const s = sf(), [a, b] = s.center();
+    box.setFromCenterAndSize(s.fromAB(a, b, 0), new V3(1.2, 1.2, 1.2));
+  }
+  return box;
+}
+function fitDist(r) {
+  const vf = camera.fov * DEG / 2, hf = Math.atan(Math.tan(vf) * camera.aspect);
+  return r / Math.sin(Math.min(vf, hf)) * 1.08;
+}
+function viewTo(kind, instant = false) {
+  const box = montageBox(kind === 'frame');
+  const c = box.getCenter(new V3());
+  const r = Math.max(box.getBoundingSphere(new THREE.Sphere()).radius, .3);
+  let dir;
+  if (kind === 'frame' || kind === 'fit') dir = camera.position.clone().sub(orbit.target).normalize();
+  else if (kind === 'front') dir = new V3(0, 0, 1);
+  else if (kind === 'top') dir = new V3(0, 1, .0001).normalize();
+  else if (kind === 'side') dir = new V3(1, 0, 0);
+  else dir = (S.surface === 'wall' ? new V3(.55, .3, 1) : new V3(.45, 1.1, 1)).normalize();
+  const pos = c.clone().addScaledVector(dir, fitDist(r));
+  if (instant) {
+    tween = null;
+    camera.position.copy(pos);
+    orbit.target.copy(c);
+    orbit.update();
+  } else {
+    tween = { k: 0, p0: camera.position.clone(), t0: orbit.target.clone(), p1: pos, t1: c };
+  }
+}
+function stepTween(dt) {
+  tween.k = Math.min(1, tween.k + dt / .4);
+  const e = 1 - (1 - tween.k) ** 3;
+  camera.position.lerpVectors(tween.p0, tween.p1, e);
+  orbit.target.lerpVectors(tween.t0, tween.t1, e);
+  if (tween.k >= 1) { tween = null; scheduleLocal(); }
+}
+
+// ── pointer: select, slide, ripple, hover ────────────────────────────────
+const ray = new THREE.Raycaster(), ndc = new THREE.Vector2();
+let down = null;
+function setRay(e) {
+  const r = canvas.getBoundingClientRect();
+  ndc.set((e.clientX - r.left) / r.width * 2 - 1, -(e.clientY - r.top) / r.height * 2 + 1);
+  ray.setFromCamera(ndc, camera);
+}
+function hitPanel() {
+  const h = ray.intersectObjects(panels.map(p => p.mesh), false)[0];
+  return h ? { p: h.object.userData.panel, point: h.point } : null;
+}
+function hitSurface() {
+  return ray.ray.intersectPlane(new THREE.Plane(sf().normal, 0), new V3());
+}
+
+// Capture phase on the stage: runs before OrbitControls and the gizmo see
+// the event, so a press on a panel slides it instead of turning the view.
+let lastMiddle = { t: -1e9, x: 0, y: 0 };
+stage.addEventListener('pointerdown', e => {
+  if (e.target !== canvas) return;
+  canvas.focus({ preventScroll: true });
+  hideTip();
+  down = { x: e.clientX, y: e.clientY, kind: 'orbit' };
+  if (e.button === 1) {  // double middle click: fit everything, as in Fusion
+    const now = performance.now();
+    if (now - lastMiddle.t < 400 && Math.hypot(e.clientX - lastMiddle.x, e.clientY - lastMiddle.y) < 6) {
+      e.stopPropagation();  // or OrbitControls starts a pan, and that cancels the fit
+      viewTo('fit');
+      lastMiddle.t = -1e9;
+    } else lastMiddle = { t: now, x: e.clientX, y: e.clientY };
+    return;
+  }
+  if (e.button !== 0) return;
+  if (tc.dragging || (tc.object && tc.axis)) { down.kind = 'gizmo'; orbit.enabled = false; return; }
+  setRay(e);
+  const h = hitPanel();
+  if (e.shiftKey) {
+    // Shift + left: drag orbits, a click without moving drops a ripple
+    orbit.mouseButtons.LEFT = THREE.MOUSE.PAN;
+    down.kind = 'shift';
+    down.point = h ? h.point : hitSurface();
+    return;
+  }
+  if (!h) { down.kind = 'empty'; return; }
+  e.stopPropagation();
+  select(h.p);
+  Object.assign(down, {
+    kind: 'slide', p: h.p, moved: false,
+    plane: new THREE.Plane().setFromNormalAndCoplanarPoint(sf().normal, h.point),
+    start: h.point.clone(), pos0: h.p.obj.position.clone(),
+  });
+  canvas.setPointerCapture(e.pointerId);
+  canvas.style.cursor = 'grabbing';
+}, true);
+
+canvas.addEventListener('pointermove', e => {
+  if (down?.kind === 'slide') return slide(e);
+  if (e.buttons) return hideTip();
+  hover(e);
+});
+
+addEventListener('pointerup', e => {
+  if (!down) return;
+  const d = down;
+  down = null;
+  const still = Math.hypot(e.clientX - d.x, e.clientY - d.y) < 4;
+  if (d.kind === 'slide') { canvas.style.cursor = ''; if (d.moved) commit(); }
+  else if (d.kind === 'empty' && still) select(null);
+  else if (d.kind === 'shift') {
+    orbit.mouseButtons.LEFT = null;
+    if (still) touchAt(d.point);
+  }
+  if (!tc.dragging) orbit.enabled = true;
+});
+
+// no Windows autoscroll on a middle press over the view
+canvas.addEventListener('mousedown', e => { if (e.button === 1) e.preventDefault(); });
+canvas.addEventListener('auxclick', e => { if (e.button === 1) e.preventDefault(); });
+
+canvas.addEventListener('pointerleave', () => {
+  hideTip();
+  if (hovered) { const h = hovered; hovered = null; styleEdges(h); }
+});
+
+function slide(e) {
+  if (!down.moved && Math.hypot(e.clientX - down.x, e.clientY - down.y) < 3) return;
+  down.moved = true;
+  setRay(e);
+  const q = ray.ray.intersectPlane(down.plane, new V3());
+  if (!q) return;
+  const pos = down.pos0.clone().add(q.sub(down.start));
+  const st = snapT();
+  if (st) {
+    const s = sf(), [a, b] = s.toAB(pos);
+    pos.copy(s.fromAB(Math.round(a / st) * st, Math.round(b / st) * st, s.nOf(pos)));
+  }
+  down.p.obj.position.copy(pos);
+  onPanelMoved();
+}
+
+const tip = $('#tip');
+function hideTip() { tip.style.display = 'none'; }
+function hover(e) {
+  setRay(e);
+  const h = hitPanel(), hp = h ? h.p : null;
+  if (hp !== hovered) {
+    const old = hovered;
+    hovered = hp;
+    if (old) styleEdges(old);
+    if (hp) styleEdges(hp);
+  }
+  canvas.style.cursor = tc.axis ? '' : hp ? 'grab' : '';
+
+  // nearest LED on screen, within 10 px
+  const r = canvas.getBoundingClientRect(), mx = e.clientX - r.left, my = e.clientY - r.top;
+  let best = -1, bd = 100;
+  for (let i = 0; i < LED.n; i++) {
+    tmp.set(LED.wx[i], LED.wy[i], LED.wz[i]).project(camera);
+    if (tmp.z < -1 || tmp.z > 1) continue;
+    const dx = (tmp.x + 1) / 2 * r.width - mx, dy = (1 - tmp.y) / 2 * r.height - my, d2 = dx * dx + dy * dy;
+    if (d2 < bd) { bd = d2; best = i; }
+  }
+  if (best < 0 || !LED.panel[best]) return hideTip();
+  const p = LED.panel[best], ch = LED.ch[best];
+  const idx = ch < PER_BOARD ? `LED ${p.board * PER_BOARD + ch}` : 'LED (no channel left)';
+  tip.textContent = `${idx} · board ${p.board} ch ${ch} · ${p.name} · x ${LED.lx[best].toFixed(2)} y ${LED.ly[best].toFixed(2)}`;
+  tip.style.left = mx + 'px';
+  tip.style.top = my + 'px';
+  tip.style.display = 'block';
+}
+
+tc.addEventListener('dragging-changed', e => {
+  orbit.enabled = !e.value;
+  if (!e.value) commit();
+});
+tc.addEventListener('objectChange', onPanelMoved);
+orbit.addEventListener('start', () => { tween = null; });
+orbit.addEventListener('end', () => scheduleLocal());
+
+// ── gizmo options ────────────────────────────────────────────────────────
+const snapT = () => +$('#snapT').value;
+function applySnap() {
+  const t = snapT(), r = +$('#snapR').value;
+  tc.setTranslationSnap(t || null);
+  tc.setRotationSnap(r ? r * DEG : null);
+}
+function setGizmoMode(m) { tc.setMode(m); segOn('#segGizmo', m); }
+function toggleSpace() {
+  tc.setSpace(tc.space === 'world' ? 'local' : 'world');
+  $('#bSpace').textContent = tc.space === 'world' ? 'World' : 'Local';
+}
+function togglePause() {
+  paused = !paused;
+  $('#fxPause').textContent = paused ? 'Play' : 'Pause';
+  $('#fxPause').classList.toggle('on', paused);
+}
+
+// ── document, undo, autosave ─────────────────────────────────────────────
+function coreDoc() {
+  return {
+    surface: S.surface, camAspect: S.camAspect,
+    room: { ...S.room }, defaults: { ...S.defaults }, look: { ...S.look },
+    effect: { mode: S.effect.mode, auto: S.effect.auto, autoEvery: S.effect.autoEvery, params: { ...S.effect.params } },
+    panels: panels.map(ser),
+  };
+}
+function getDoc() {
+  return {
+    format: FORMAT, version: VERSION, name: S.name, saved: new Date().toISOString(),
+    units: 'pos m · rot deg (XYZ) · w, h, margin cm · t mm · uv 0..1 inside the margins',
+    ...coreDoc(),
+    view: { pos: camera.position.toArray().map(v => round(v, 3)), target: orbit.target.toArray().map(v => round(v, 3)) },
+  };
+}
+// pretty, but short arrays of numbers on one line
+const docText = doc => JSON.stringify(doc, null, 2).replace(/\[\s+([-+\d.eE,\s]*?)\s+\]/g, (m, inner) => '[' + inner.replace(/\s+/g, ' ') + ']') + '\n';
+const snapshot = () => JSON.stringify(coreDoc());
+
+function applyCore(d) {
+  S.surface = d.surface === 'floor' ? 'floor' : 'wall';
+  const r = d.room || {};
+  S.room = { width: num(r.width, 4, 1, 30), height: num(r.height, 2.8, 1, 15), depth: num(r.depth, 4, 1, 30) };
+  S.camAspect = d.camAspect in ASPECTS ? d.camAspect : '16:9';
+  const df = d.defaults || {};
+  S.defaults = { w: num(df.w, 30, 2, 400), h: num(df.h, 40, 2, 400), leds: clamp(int(df.leds, 16), 1, PER_BOARD) };
+  const lk = d.look || {};
+  S.look = { ...DEFAULT_LOOK };
+  for (const k in DEFAULT_LOOK) if (typeof lk[k] === typeof DEFAULT_LOOK[k]) S.look[k] = lk[k];
+  if (!isHex(S.look.ledColor)) S.look.ledColor = DEFAULT_LOOK.ledColor;
+  const fx = d.effect || {};
+  S.effect = {
+    mode: MODES.includes(fx.mode) ? fx.mode : 'live',
+    auto: typeof fx.auto === 'boolean' ? fx.auto : true,
+    autoEvery: num(fx.autoEvery, 4, .5, 60),
+    params: paramDefaults(),
+  };
+  for (const q of PARAMS) S.effect.params[q.name] = num(fx.params?.[q.name], q.def, q.min, q.max);
+  setPanels(Array.isArray(d.panels) ? d.panels : []);
+  buildRoom();
+  applyLookAll();
+  updateBoards();
+  fillForms();
+}
+
+function applyDoc(d, withView) {
+  if (!d || d.format !== FORMAT) throw new Error('not a montage file');
+  S.name = typeof d.name === 'string' && d.name ? d.name : 'montage';
+  applyCore(d);
+  if (withView && d.view && vec3ok(d.view.pos) && vec3ok(d.view.target)) {
+    tween = null;
+    camera.position.fromArray(d.view.pos);
+    orbit.target.fromArray(d.view.target);
+    orbit.update();
+  } else viewTo('3d', true);
+}
+
+const hist = { stack: [], i: -1 };
+let commitTimer = null, localTimer = null;
+function commit() {
+  clearTimeout(commitTimer);
+  commitTimer = null;
+  const s = snapshot();
+  if (hist.stack[hist.i] !== s) {
+    hist.stack.length = hist.i + 1;
+    hist.stack.push(s);
+    if (hist.stack.length > 150) hist.stack.shift();
+    hist.i = hist.stack.length - 1;
+  }
+  afterChange(s);
+}
+function commitSoon() { clearTimeout(commitTimer); commitTimer = setTimeout(commit, 400); }
+function afterChange(s = snapshot()) {
+  $('#dirtyBadge').hidden = s === savedSig;
+  $('#bUndo').disabled = hist.i <= 0;
+  $('#bRedo').disabled = hist.i >= hist.stack.length - 1;
+  scheduleLocal();
+}
+function restore(s) {
+  const keep = selected?.id;
+  applyCore(JSON.parse(s));
+  select(panels.find(p => p.id === keep) || null);
+  afterChange(s);
+}
+function undo() {
+  if (commitTimer) commit();  // arrow-key nudges still waiting to become a step
+  if (hist.i > 0) restore(hist.stack[--hist.i]);
+}
+function redo() {
+  if (commitTimer) commit();
+  if (hist.i < hist.stack.length - 1) restore(hist.stack[++hist.i]);
+}
+
+function scheduleLocal() { clearTimeout(localTimer); localTimer = setTimeout(saveLocalNow, 300); }
+function saveLocalNow(flash = null, pending = null) {
+  clearTimeout(localTimer);
+  try {
+    localStorage.setItem(STORE_KEY, JSON.stringify({ doc: getDoc(), file: currentFile, savedSig, sel: selected?.id || null, flash, pending }));
+  } catch (e) { console.warn('could not keep the montage in the browser', e); }
+}
+function loadLocal() {
+  try { return JSON.parse(localStorage.getItem(STORE_KEY)); } catch { return null; }
+}
+
+function newMontage() {
+  S.name = 'montage';
+  S.surface = 'wall';
+  S.room = { width: 4, height: 2.8, depth: 4 };
+  S.camAspect = '16:9';
+  S.defaults = { w: 30, h: 40, leds: 16 };
+  S.look = { ...DEFAULT_LOOK };
+  S.effect = { mode: 'live', auto: true, autoEvery: 4, params: paramDefaults() };
+  setPanels([]);
+  for (let i = 0; i < 8; i++) makePanel({});
+  arrangeScatter(false);
+  currentFile = null;
+  savedSig = null;
+  buildRoom();
+  applyLookAll();
+  updateBoards();
+  fillForms();
+  viewTo('3d', true);
+}
+
+// ── layouts folder (File System Access, Chrome / Edge) ───────────────────
+// The folder handle is kept in IndexedDB so the page finds it again next
+// time; the browser may ask once per visit before it can be used again.
+function idb(mode, fn) {
+  return new Promise((res, rej) => {
+    const r = indexedDB.open('doce-leds-montage', 1);
+    r.onupgradeneeded = () => r.result.createObjectStore('kv');
+    r.onerror = () => rej(r.error);
+    r.onsuccess = () => {
+      const db = r.result, tx = db.transaction('kv', mode), q = fn(tx.objectStore('kv'));
+      tx.oncomplete = () => { db.close(); res(q.result); };
+      tx.onerror = () => { db.close(); rej(tx.error); };
+    };
+  });
+}
+const idbGet = k => idb('readonly', s => s.get(k));
+const idbSet = (k, v) => idb('readwrite', s => s.put(v, k));
+
+const folder = { dir: null, label: '', state: 'none', files: [] };
+
+async function initFolder(pending) {
+  if (!window.showDirectoryPicker) { folder.state = 'unsupported'; return renderFiles(); }
+  try {
+    const rec = await idbGet('folder');
+    if (rec?.dir) {
+      folder.dir = rec.dir;
+      folder.label = rec.label || rec.dir.name;
+      folder.state = (await rec.dir.queryPermission({ mode: 'readwrite' })) === 'granted' ? 'ok' : 'prompt';
+    }
+  } catch (e) { console.warn(e); }
+  renderFiles();
+  if (folder.state !== 'ok') return;
+  await listFiles();
+  if (pending) checkPending(pending);
+}
+
+// A save that a reload (Live Server) cut short: the file isn't the one we wrote.
+async function checkPending(pending) {
+  try {
+    const f = folder.files.find(x => x.name === pending.file);
+    const d = f && JSON.parse(await (await f.h.getFile()).text());
+    if (d?.saved !== pending.saved) toast(`${pending.file} may not have finished saving: save again`, true);
+  } catch { toast(`${pending.file} may not have finished saving: save again`, true); }
+}
+
+async function pickFolder() {
+  try {
+    const h = await window.showDirectoryPicker({ id: 'doce-leds-montage', mode: 'readwrite' });
+    const dir = h.name.toLowerCase() === 'montages' ? h : await h.getDirectoryHandle('montages', { create: true });
+    folder.dir = dir;
+    folder.label = dir === h ? h.name : `${h.name}/montages`;
+    folder.state = 'ok';
+    await idbSet('folder', { dir, label: folder.label });
+    await listFiles();
+    return true;
+  } catch (e) {
+    if (e.name !== 'AbortError') toast(e.message, true);
+    return false;
+  }
+}
+
+async function reconnect() {
+  try {
+    if ((await folder.dir.requestPermission({ mode: 'readwrite' })) === 'granted') {
+      folder.state = 'ok';
+      await listFiles();
+      return true;
+    }
+  } catch (e) { toast(e.message, true); }
+  return false;
+}
+
+async function listFiles() {
+  try {
+    const out = [];
+    for await (const [name, h] of folder.dir.entries()) {
+      if (h.kind !== 'file' || !/\.json$/i.test(name)) continue;
+      const f = await h.getFile();
+      out.push({ name, h, mod: f.lastModified });
+    }
+    out.sort((a, b) => b.mod - a.mod);
+    folder.files = out;
+  } catch (e) {
+    folder.state = 'none';
+    folder.files = [];
+    toast('cannot read the folder: ' + e.message, true);
+  }
+  renderFiles();
+}
+
+function fmtDate(ms) {
+  return new Date(ms).toLocaleString([], { month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit' });
+}
+
+function renderFiles() {
+  const st = folder.state;
+  $('#fPick').hidden = st === 'unsupported';
+  $('#fPick').textContent = st === 'ok' ? 'Change folder…' : 'Choose folder…';
+  $('#fReconnect').hidden = st !== 'prompt';
+  $('#fRefresh').hidden = st !== 'ok';
+  $('#fStatus').textContent = {
+    unsupported: 'This browser cannot write into a folder (Chrome and Edge can). Save downloads a .json, Open… loads one.',
+    none: 'Choose the esp32S3_leds folder once: layouts are saved as JSON in its montages/ subfolder.',
+    prompt: `Click Reconnect to use ${folder.label} again.`,
+    ok: `${folder.label} · ${folder.files.length} layout${folder.files.length === 1 ? '' : 's'} · click one to load it`,
+  }[st];
+  $('#fList').replaceChildren(...(st === 'ok' ? folder.files : []).map(f => {
+    const b = el('button', { class: 'file' + (f.name === currentFile ? ' cur' : ''), title: 'load ' + f.name },
+      el('span', {}, f.name.replace(/\.json$/i, '')), el('small', {}, fmtDate(f.mod)));
+    b.addEventListener('click', () => loadFromFolder(f));
+    return b;
+  }));
+}
+
+const cleanName = s => s.trim().replace(/\.json$/i, '').replace(/[\\/:*?"<>|]+/g, '-').slice(0, 80);
+
+async function saveClick() {
+  const name = cleanName($('#fName').value) || 'montage';
+  S.name = name;
+  $('#fName').value = name;
+  if (folder.state === 'unsupported') return download();
+  if (!(await (folder.state === 'ok' ? true : folder.state === 'prompt' ? reconnect() : pickFolder()))) return;
+  const fname = name + '.json';
+  if (fname !== currentFile && folder.files.some(f => f.name.toLowerCase() === fname.toLowerCase())
+      && !confirm(`${fname} is already in ${folder.label}. Replace it?`)) return;
+  const doc = getDoc(), prev = [currentFile, savedSig];
+  currentFile = fname;
+  savedSig = snapshot();
+  // Kept in the browser before writing: Live Server reloads the page as
+  // soon as the file changes.
+  saveLocalNow(`saved ${folder.label}/${fname}`, { file: fname, saved: doc.saved });
+  try {
+    const fh = await folder.dir.getFileHandle(fname, { create: true });
+    const w = await fh.createWritable();
+    await w.write(docText(doc));
+    await w.close();
+    toast(`saved ${folder.label}/${fname}`);
+  } catch (e) {
+    [currentFile, savedSig] = prev;
+    saveLocalNow();
+    toast('save failed: ' + e.message, true);
+  }
+  afterChange();
+  listFiles();
+}
+
+function download() {
+  const name = cleanName($('#fName').value) || 'montage';
+  S.name = name;
+  const url = URL.createObjectURL(new Blob([docText(getDoc())], { type: 'application/json' }));
+  const a = el('a', { href: url, download: name + '.json' });
+  document.body.append(a);
+  a.click();
+  a.remove();
+  setTimeout(() => URL.revokeObjectURL(url), 2000);
+  if (folder.state === 'unsupported') { currentFile = name + '.json'; savedSig = snapshot(); afterChange(); }
+}
+
+function loadText(text, fname) {
+  let d;
+  try { d = JSON.parse(text); } catch { return toast(`${fname} is not valid JSON`, true); }
+  if (d?.format !== FORMAT) return toast(`${fname} is not a montage file`, true);
+  const before = hist.stack[hist.i];
+  select(null);
+  try { applyDoc(d, true); }
+  catch (e) {
+    console.error(e);
+    if (before) restore(before);
+    return toast(`${fname} could not be loaded: ${e.message}`, true);
+  }
+  S.name = fname.replace(/\.json$/i, '');
+  $('#fName').value = S.name;
+  currentFile = fname;
+  savedSig = snapshot();
+  commit();
+  renderFiles();
+  toast(`loaded ${fname} · Ctrl+Z goes back`);
+}
+
+async function loadFromFolder(f) {
+  try { loadText(await (await f.h.getFile()).text(), f.name); }
+  catch (e) { toast('cannot read ' + f.name + ': ' + e.message, true); }
+}
+
+// ── toast ────────────────────────────────────────────────────────────────
+let toastTimer = null;
+function toast(msg, bad = false) {
+  const t = $('#toast');
+  t.textContent = msg;
+  t.className = 'overlay show' + (bad ? ' bad' : '');
+  clearTimeout(toastTimer);
+  toastTimer = setTimeout(() => { t.className = 'overlay' + (bad ? ' bad' : ''); }, bad ? 6000 : 2600);
+}
+
+// ── side panel wiring ────────────────────────────────────────────────────
+function bindRange(id, get, set, fmt) {
+  const inp = $('#' + id), pv = inp.parentElement.querySelector('.pv');
+  inp.addEventListener('input', () => { set(+inp.value); if (pv) pv.textContent = fmt(+inp.value); });
+  inp.addEventListener('change', commit);
+  return () => { const v = get(); inp.value = v; if (pv) pv.textContent = fmt(v); };
+}
+
+// number inputs: live while typing, one undo step when done
+function bindNumber(id, apply) {
+  const inp = $('#' + id);
+  inp.addEventListener('input', () => { const v = parseFloat(inp.value); if (isFinite(v)) apply(v); });
+  inp.addEventListener('change', () => { commit(); fillForms(); });
+}
+
+// drag a field's label left / right to scrub it (Shift ×10, Alt ×0.1)
+for (const lab of document.querySelectorAll('.ax')) {
+  const span = lab.querySelector('span'), inp = lab.querySelector('input');
+  span.addEventListener('pointerdown', e => {
+    e.preventDefault();
+    span.setPointerCapture(e.pointerId);
+    const x0 = e.clientX, v0 = parseFloat(inp.value) || 0, step = parseFloat(inp.step) || 1;
+    const lo = inp.min !== '' ? +inp.min : -Infinity, hi = inp.max !== '' ? +inp.max : Infinity;
+    let moved = false;
+    const move = ev => {
+      const dx = ev.clientX - x0;
+      if (Math.abs(dx) > 2) moved = true;
+      if (!moved) return;
+      const k = ev.shiftKey ? 10 : ev.altKey ? .1 : 1;
+      inp.value = round(clamp(v0 + Math.round(dx / 3) * step * k, lo, hi), 3);
+      inp.dispatchEvent(new Event('input'));
+    };
+    const up = () => {
+      span.removeEventListener('pointermove', move);
+      span.removeEventListener('pointerup', up);
+      span.removeEventListener('pointercancel', up);
+      if (moved) inp.dispatchEvent(new Event('change')); else inp.focus();
+    };
+    span.addEventListener('pointermove', move);
+    span.addEventListener('pointerup', up);
+    span.addEventListener('pointercancel', up);
+  });
+}
+
+// panel
+$('#pBoard').replaceChildren(...Array.from({ length: MAX_BOARDS }, (_, b) => el('option', { value: b }, `board ${b} · 0x${(0x40 + b).toString(16)}`)));
+$('#pName').addEventListener('input', e => {
+  if (!selected || !e.target.value.trim()) return;
+  selected.name = e.target.value.trim();
+  $('#panelBadge').textContent = selected.name;
+  renderChips();
+});
+$('#pName').addEventListener('change', commit);
+$('#pBoard').addEventListener('change', e => {
+  if (!selected) return;
+  selected.board = +e.target.value;
+  updateBoards();
+  commit();
+});
+[['pPx', 'x'], ['pPy', 'y'], ['pPz', 'z']].forEach(([id, ax]) => bindNumber(id, v => {
+  if (!selected) return;
+  selected.obj.position[ax] = v / 100;
+  layoutDirty = true;
+}));
+[['pRx', 'x'], ['pRy', 'y'], ['pRz', 'z']].forEach(([id, ax]) => bindNumber(id, v => {
+  if (!selected) return;
+  selected.obj.rotation[ax] = v * DEG;
+  layoutDirty = true;
+}));
+[['pW', 'w', 2, 400], ['pH', 'h', 2, 400], ['pT', 't', .5, 50]].forEach(([id, k, lo, hi]) => bindNumber(id, v => {
+  if (!selected) return;
+  selected[k] = clamp(v, lo, hi);
+  applySize(selected);
+}));
+$('#pTurn').addEventListener('click', () => {
+  if (!selected) return;
+  selected.obj.rotateZ(Math.PI / 2);
+  onPanelMoved();
+  commit();
+});
+$('#pFlat').addEventListener('click', () => { if (selected) { layFlat(selected); commit(); } });
+panelFillers.push(
+  bindRange('pOpacity', () => selected?.opacity ?? 0, v => { if (selected) { selected.opacity = v; applyLook(selected); } }, f2),
+  bindRange('pFrost', () => selected?.frost ?? 0, v => { if (selected) { selected.frost = v; applyLook(selected); } }, f2),
+  bindRange('pCount', () => selected?.leds.count ?? 16, v => { if (selected) { selected.leds.count = v; buildLeds(selected); updateBoards(); } }, v => String(v)),
+  bindRange('pSpread', () => selected?.leds.spread ?? 0, v => { if (selected) { selected.leds.spread = v; buildLeds(selected, true); } }, f2),
+  bindRange('pMargin', () => selected?.leds.margin ?? 0, v => { if (selected) { selected.leds.margin = v; buildLeds(selected); } }, v => v.toFixed(1) + ' cm'),
+);
+$('#pTint').addEventListener('input', e => { if (selected) { selected.tint = e.target.value; applyLook(selected); } });
+$('#pTint').addEventListener('change', commit);
+$('#pSwatches').replaceChildren(...TINTS.map(([name, hex]) => {
+  const b = el('button', { class: 'sw', title: name, style: `background:${hex}` });
+  b.addEventListener('click', () => {
+    if (!selected) return;
+    selected.tint = hex;
+    $('#pTint').value = hex;
+    applyLook(selected);
+    commit();
+  });
+  return b;
+}));
+$('#pShuffle').addEventListener('click', () => {
+  if (!selected) return;
+  selected.leds.seed = newSeed();
+  buildLeds(selected, true);
+  commit();
+});
+$('#pDup').addEventListener('click', duplicate);
+$('#pDel').addEventListener('click', deleteSelected);
+
+// header
+for (const b of document.querySelectorAll('#segSurface button')) b.addEventListener('click', () => setSurface(b.dataset.v));
+for (const b of document.querySelectorAll('#segGizmo button')) b.addEventListener('click', () => setGizmoMode(b.dataset.v));
+for (const b of document.querySelectorAll('#segView button')) b.addEventListener('click', () => viewTo(b.dataset.v));
+$('#bSpace').addEventListener('click', toggleSpace);
+$('#bAdd').addEventListener('click', addPanel);
+$('#bDup').addEventListener('click', duplicate);
+$('#bDel').addEventListener('click', deleteSelected);
+$('#bUndo').addEventListener('click', undo);
+$('#bRedo').addEventListener('click', redo);
+$('#snapT').addEventListener('change', applySnap);
+$('#snapR').addEventListener('change', applySnap);
+
+// layouts
+$('#fName').addEventListener('change', e => { S.name = cleanName(e.target.value) || S.name; scheduleLocal(); });
+$('#fSave').addEventListener('click', saveClick);
+$('#fPick').addEventListener('click', pickFolder);
+$('#fReconnect').addEventListener('click', reconnect);
+$('#fRefresh').addEventListener('click', listFiles);
+$('#fDownload').addEventListener('click', download);
+$('#fOpen').addEventListener('click', () => $('#fInput').click());
+$('#fInput').addEventListener('change', async e => {
+  const f = e.target.files[0];
+  e.target.value = '';
+  if (f) loadText(await f.text(), f.name);
+});
+$('#fNew').addEventListener('click', () => {
+  if (!confirm('Start a new montage? (Ctrl+Z brings this one back.)')) return;
+  select(null);
+  newMontage();
+  commit();
+  renderFiles();
+});
+
+// montage
+$('#sAspect').addEventListener('change', e => { S.camAspect = e.target.value; layoutDirty = true; commit(); });
+$('#aGrid').addEventListener('click', arrangeGrid);
+$('#aScatter').addEventListener('click', () => arrangeScatter());
+bindNumber('dW', v => { S.defaults.w = clamp(v, 2, 400); });
+bindNumber('dH', v => { S.defaults.h = clamp(v, 2, 400); });
+bindNumber('dN', v => { S.defaults.leds = clamp(Math.round(v), 1, PER_BOARD); });
+let roomTimer = null;
+[['rW', 'width', 30], ['rH', 'height', 15], ['rD', 'depth', 30]].forEach(([id, k, hi]) => bindNumber(id, v => {
+  S.room[k] = clamp(v, 1, hi);
+  clearTimeout(roomTimer);
+  roomTimer = setTimeout(buildRoom, 150);
+}));
+
+// effect
+function buildParamsUI() {
+  const box = $('#fxParams');
+  for (const g of ['resting', 'ripples', 'output']) {
+    box.append(el('div', { class: 'group' }, g));
+    for (const q of PARAMS.filter(q => q.group === g)) {
+      const inp = el('input', { type: 'range', min: q.min, max: q.max, step: q.step });
+      const pv = el('span', { class: 'pv' });
+      box.append(el('div', { class: 'param', title: q.help }, el('span', {}, q.name), inp, pv));
+      inp.addEventListener('input', () => { S.effect.params[q.name] = +inp.value; pv.textContent = (+inp.value).toFixed(q.dec); });
+      inp.addEventListener('change', commit);
+      q.ui = { inp, pv };
+    }
+  }
+}
+buildParamsUI();
+for (const b of document.querySelectorAll('#segFx button')) b.addEventListener('click', () => {
+  S.effect.mode = b.dataset.v;
+  segOn('#segFx', S.effect.mode);
+  $('#fxBadge').textContent = S.effect.mode;
+  commit();
+});
+$('#fxPause').addEventListener('click', togglePause);
+$('#fxRipple').addEventListener('click', () => {
+  if (S.effect.mode !== 'live') toast('ripples only show in live mode');
+  randomRipple();
+});
+$('#fxAuto').addEventListener('change', e => { S.effect.auto = e.target.checked; commit(); });
+bindNumber('fxEvery', v => { S.effect.autoEvery = clamp(v, .5, 60); });
+$('#fxDefaults').addEventListener('click', () => { S.effect.params = paramDefaults(); fillForms(); commit(); });
+
+function showFxStats() {
+  const P = S.effect.params, u = layout.hh * 100;
+  $('#fxStats').textContent =
+    `ripples ${SIM.ripples.length} · avg duty ${(SIM.duty * 100).toFixed(1)}% · excite ${SIM.excite.toFixed(2)}\n` +
+    `1 unit = ${u.toFixed(0)} cm → ripples travel ${(P.speed * u).toFixed(0)} cm/s, ring ≈ ${(P.width * u).toFixed(0)} cm`;
+}
+
+// look
+const lookFillers = [
+  bindRange('lRoom', () => S.look.roomLight, v => { S.look.roomLight = v; applyRoomLight(); }, f2),
+  bindRange('lGlow', () => S.look.glow, v => { S.look.glow = v; panels.forEach(applyLook); }, f2),
+  bindRange('lPanel', () => S.look.panelGlow, v => { S.look.panelGlow = v; }, f2),
+  bindRange('lSpill', () => S.look.spill, v => { S.look.spill = v; }, f2),
+];
+$('#lColor').addEventListener('input', e => { S.look.ledColor = e.target.value; applyLookAll(); });
+$('#lColor').addEventListener('change', commit);
+[['lDots', 'dots'], ['lGrid', 'grid'], ['lFrame', 'frame'], ['lPerson', 'person']].forEach(([id, k]) => {
+  $('#' + id).addEventListener('change', e => { S.look[k] = e.target.checked; applyLookAll(); commit(); });
+});
+
+function fillForms() {
+  segOn('#segSurface', S.surface);
+  segOn('#segFx', S.effect.mode);
+  $('#fxBadge').textContent = S.effect.mode;
+  $('#sAspect').value = S.camAspect;
+  $('#dW').value = S.defaults.w;
+  $('#dH').value = S.defaults.h;
+  $('#dN').value = S.defaults.leds;
+  $('#rW').value = S.room.width;
+  $('#rH').value = S.room.height;
+  $('#rD').value = S.room.depth;
+  $('#fxAuto').checked = S.effect.auto;
+  $('#fxEvery').value = S.effect.autoEvery;
+  for (const q of PARAMS) {
+    const v = S.effect.params[q.name];
+    q.ui.inp.value = v;
+    q.ui.pv.textContent = v.toFixed(q.dec);
+  }
+  for (const f of lookFillers) f();
+  $('#lColor').value = S.look.ledColor;
+  $('#lDots').checked = S.look.dots;
+  $('#lGrid').checked = S.look.grid;
+  $('#lFrame').checked = S.look.frame;
+  $('#lPerson').checked = S.look.person;
+  $('#fName').value = S.name;
+  fillPanelForm();
+}
+
+// ── keyboard ─────────────────────────────────────────────────────────────
+addEventListener('keydown', e => {
+  const t = e.target, tag = t.tagName;
+  const typing = tag === 'TEXTAREA' || tag === 'SELECT' || (tag === 'INPUT' && !['range', 'checkbox', 'color', 'button'].includes(t.type));
+  const mod = e.ctrlKey || e.metaKey, k = e.key.toLowerCase();
+  if (mod && k === 's') { e.preventDefault(); saveClick(); return; }
+  if (typing) { if (k === 'escape') t.blur(); return; }
+  if (mod && k === 'z') { e.preventDefault(); e.shiftKey ? redo() : undo(); return; }
+  if (mod && k === 'y') { e.preventDefault(); redo(); return; }
+  if (mod && k === 'd') { e.preventDefault(); duplicate(); return; }
+  if (mod || e.altKey) return;
+  if (tag === 'INPUT' && /^(arrow|page|home|end)/.test(k)) return;  // sliders keep their keys
+  const step = (snapT() || .01) * (e.shiftKey ? 10 : 1);
+  switch (k) {
+    case 'w': setGizmoMode('translate'); break;
+    case 'e': setGizmoMode('rotate'); break;
+    case 'q': toggleSpace(); break;
+    case 'f': viewTo('frame'); break;
+    case 'p': togglePause(); break;
+    case 'escape': select(null); break;
+    case 'delete': case 'backspace': deleteSelected(); break;
+    case 'arrowleft': nudge(-step, 0, 0); break;
+    case 'arrowright': nudge(step, 0, 0); break;
+    case 'arrowup': nudge(0, step, 0); break;
+    case 'arrowdown': nudge(0, -step, 0); break;
+    case 'pageup': nudge(0, 0, step); break;
+    case 'pagedown': nudge(0, 0, -step); break;
+    default: return;
+  }
+  e.preventDefault();
+});
+
+addEventListener('pagehide', () => saveLocalNow());
+document.addEventListener('visibilitychange', () => { if (document.hidden) saveLocalNow(); });
+
+// ── frame loop ───────────────────────────────────────────────────────────
+const bufSize = new THREE.Vector2();
+function resize() {
+  const w = Math.max(1, stage.clientWidth), h = Math.max(1, stage.clientHeight);
+  renderer.setSize(w, h, false);
+  camera.aspect = w / h;
+  camera.updateProjectionMatrix();
+  renderer.getDrawingBufferSize(bufSize);
+  LEDU.uScale.value = bufSize.y / (2 * Math.tan(camera.fov * DEG / 2));
+}
+new ResizeObserver(resize).observe(stage);
+
+let lastT = performance.now(), statT = 0;
+function loop(t) {
+  requestAnimationFrame(loop);
+  let dt = (t - lastT) / 1000;
+  lastT = t;
+  if (!(dt > 0)) dt = 0;
+  if (dt > .1) dt = .1;
+  if (layoutDirty) computeLayout();
+  if (!paused) simulate(dt);
+  pushLeds();
+  if (tween) stepTween(dt);
+  orbit.update();
+  renderer.render(scene, camera);
+  if ((statT += dt) > .25) { statT = 0; showFxStats(); }
+}
+
+// ── start ────────────────────────────────────────────────────────────────
+resize();
+buildRoom();
+const meta = loadLocal();
+let restored = false;
+if (meta?.doc?.format === FORMAT) {
+  try {
+    applyDoc(meta.doc, true);
+    currentFile = typeof meta.file === 'string' ? meta.file : null;
+    savedSig = typeof meta.savedSig === 'string' ? meta.savedSig : null;
+    restored = true;
+  } catch (e) { console.warn('the montage kept in the browser could not be read', e); }
+}
+if (!restored) newMontage();
+select(panels.find(p => p.id === meta?.sel) || null);
+applySnap();
+setGizmoMode('translate');
+commit();
+if (meta?.flash) toast(meta.flash);
+initFolder(meta?.pending);
+requestAnimationFrame(loop);
+</script>
+</body>
+</html>
