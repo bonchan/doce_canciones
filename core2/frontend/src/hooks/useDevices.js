@@ -59,10 +59,12 @@ export default function useDevices() {
     };
   }, []);
 
+  // The returned promise settles once the backend has passed the command on (or
+  // it failed, see the error banner) — for a page that must send in order.
   const sendCommand = useCallback(
     (deviceId, capability, params = {}) => {
       setError('');
-      fetch(`${API_BASE}/api/devices/${deviceId}/command/${capability}`, {
+      return fetch(`${API_BASE}/api/devices/${deviceId}/command/${capability}`, {
         method: 'POST',
         headers: {
           'Content-Type': 'application/json',
