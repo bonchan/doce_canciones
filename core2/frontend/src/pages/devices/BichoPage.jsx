@@ -203,7 +203,7 @@ export default function BichoPage({ node, sendCommand, error }) {
   const sounding = (t.amp ?? 0) > 0;
   const sound = t.amp === undefined ? '-'
     : !sounding ? 'silent'
-    : `${noteName(hzToMidi(t.hz))}, ${t.hz} Hz${muted ? ' (muted)' : ''}`;
+      : `${noteName(hzToMidi(t.hz))}, ${t.hz} Hz${muted ? ' (muted)' : ''}`;
 
   return (
     <div className="app device-page" style={{ maxWidth: 'none', width: '100%' }}>
@@ -258,13 +258,17 @@ export default function BichoPage({ node, sendCommand, error }) {
 
           {hasConfig && (
             <>
+              {[1, 2].map((n) => (
+                <Sensor key={n} n={n} val={val} raw={t[`raw${n}`]} slide={slide} commit={commit} set={set} />
+              ))}
+
               <section className="card" style={CARD}>
                 <h3>Try it</h3>
                 <p className="dim" style={{ fontSize: 12 }}>
                   Plays as if there was this much light, to hear the settings without touching the sensors.
                 </p>
                 <Slider label="Light" value={testLight} format={pct} min={0} max={100}
-                  onSlide={setTestLight} onCommit={() => {}} />
+                  onSlide={setTestLight} onCommit={() => { }} />
                 <div style={ROW}>
                   <button className="jog-btn" onClick={() => send('TEST', { light: testLight, ms: TEST_MS })}>
                     Play {TEST_MS / 1000} s
@@ -273,10 +277,6 @@ export default function BichoPage({ node, sendCommand, error }) {
                   <span className="dim" style={{ fontSize: 12 }}>{testing ? 'Testing, sensors ignored.' : ''}</span>
                 </div>
               </section>
-
-              {[1, 2].map((n) => (
-                <Sensor key={n} n={n} val={val} raw={t[`raw${n}`]} slide={slide} commit={commit} set={set} />
-              ))}
 
               <section className="card" style={CARD}>
                 <h3>Both sensors</h3>
