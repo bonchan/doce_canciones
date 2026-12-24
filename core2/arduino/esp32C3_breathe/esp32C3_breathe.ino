@@ -20,7 +20,7 @@ const char* ZONE = "entrance";
 //   pair A:  GPIO6 -> inhale fan, blue wire (PWM)
 //            GPIO5 -> exhale fan, blue wire (PWM)
 //   pair B:  GPIO7 -> inhale fan, blue wire (PWM)
-//            GPIO4 -> exhale fan, blue wire (PWM)
+//            GPIO10 -> exhale fan, blue wire (PWM)
 //   each fan: yellow -> +12V, black -> GND, green (tacho) not connected
 //   12V supply GND and ESP32 GND tied together
 //
@@ -32,7 +32,7 @@ const char* ZONE = "entrance";
 // 100%. 1 kohm from each blue wire to GND keeps them quiet, and also keeps
 // the pin safe with fans that pull up to 5V (the C3's pins are 3.3V only).
 const int PIN_INHALE[2] = {6, 7};  // pair A, pair B
-const int PIN_EXHALE[2] = {5, 4};
+const int PIN_EXHALE[2] = {5, 10};
 const int PWM_FREQ = 25000;  // 25 kHz, what 4-wire fans expect
 const int PWM_BITS = 8;      // duty 0..255
 

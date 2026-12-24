@@ -6,10 +6,12 @@ import CommandPanel from '../../components/CommandPanel';
 // pair one fan inhales and the other exhales. A breath is two curves per pair
 // (one per fan) looped over `period` ms, the same period for both pairs.
 //
-// Pair B either plays curves of its own or is linked to A: then it does what
-// A does, and its own swap / backwards / delay / strength go on top of that.
-// The device works all that out (pairSpeeds() in the sketch); fanCurves()
-// here does the same sum to draw the result.
+// Pair B plays either A's curves (linked) or curves of its own.
+//
+// Everything on this page is drawn as the breath is meant to be: inhale is
+// inhale. If a pair's two fans are plugged in the wrong way round, "Cables
+// swapped" sends each curve to the other output and the drawings stay as
+// they are. See wiringOf().
 //
 // Each curve is edited here as a few control points joined by a smooth line
 // (monotone cubic, so it never overshoots past a point: flat stays flat, a
@@ -27,7 +29,7 @@ import CommandPanel from '../../components/CommandPanel';
 //           save keeps both pairs' curves and the period
 //   PERIOD  {value, save}  ms
 //   PAIR    {pair, on, swap, reverse, shift: 0..999, depth: 0..1, link, save}
-//           any subset; link only for b
+//           any subset; link only for b. reverse and shift aren't used here.
 //   REVERT  back to the breath in flash
 //   PAUSE / RESUME
 //   RATE  {value, save}  0.1..10   time multiplier
@@ -40,8 +42,8 @@ const SAMPLES = 64;
 const MAX_POINTS = 32;  // firmware limit per curve
 const W = 1000;         // viewBox width
 const H = 200;          // viewBox height per lane
-const LANE_PX = 170;    // lane height on screen
-const PREVIEW_PX = 90;  // same, for the read-only result
+const LANE_PX = 140;    // lane height on screen
+const BREATH_PX = 150;  // same, for the whole breath on top
 const HIT_POINT_PX = 12;
 const HIT_LINE_PX = 12;
 const LIVE_MS = 120;    // pause before each live edit, the ones in between are skipped
@@ -51,6 +53,11 @@ const EXHALE = '#f97316';
 const DELETE = '#ef4444';
 const ROW = { display: 'flex', flexWrap: 'wrap', gap: 8, margin: '8px 0', alignItems: 'center' };
 const ON = { outline: '2px solid currentColor', opacity: 1 };
+// two columns, one below the other only where there's no room (phone, device list)
+const COLUMNS = { display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(min(100%, 340px), 1fr))', gap: 16, marginTop: 16 };
+const FIELDSET = { border: 0, margin: 0, padding: 0, minWidth: 0 };
+// the pins in esp32C3_breathe.ino (PIN_INHALE, PIN_EXHALE), only to label the tests
+const PINS = { a: { in: 6, out: 5 }, b: { in: 7, out: 10 } };
 
 // ── curve math ────────────────────────────────────────────────────────────
 // points: [{t: 0..999, v: 0..255}] sorted by t. Returns f(x) for x = 0..1
@@ -122,18 +129,6 @@ const PRESETS = {
   Hold: () => ({ period: 10000, pin: [pt(0, 0), pt(0.15, 200), pt(0.3, 0)], pout: [pt(0.6, 0), pt(0.75, 200), pt(0.9, 0)] }),
 };
 
-// What B can do with respect to A, as one-click choices. They only set these
-// four; the switches and sliders of pair B fine-tune from there.
-const PLAIN = { swap: false, reverse: false, shift: 0 };
-const RELATIONS = [
-  { name: 'Own curves', set: { ...PLAIN, link: false } },
-  { name: 'Same as A', set: { ...PLAIN, link: true } },
-  { name: 'Opposite of A', set: { ...PLAIN, link: true, swap: true }, title: 'B exhales while A inhales' },
-  { name: 'A backwards', set: { ...PLAIN, link: true, reverse: true }, title: 'A\'s breath played from the end to the start' },
-  { name: 'Opposite + backwards', set: { ...PLAIN, link: true, swap: true, reverse: true } },
-  { name: 'Half a breath after A', set: { ...PLAIN, link: true, shift: 500 } },
-];
-
 const samePoints = (a, b) => a.length === b.length && a.every((p, i) => p.t === b[i].t && p.v === b[i].v);
 const samePair = (a, b) => samePoints(a.pin, b.pin) && samePoints(a.pout, b.pout);
 const sameBreath = (x, y) => x.period === y.period && samePair(x.a, y.a) && samePair(x.b, y.b);
@@ -187,22 +182,20 @@ const calmBreath = () => {
   return { period, a: { pin, pout }, b: { pin, pout } };
 };
 
-// Where in its curves a pair is when the breath is at x (both 0..1).
-function pairTime(s, x) {
-  let t = x - s.shift / 1000;
-  if (t < 0) t += 1;
-  return s.reverse ? 1 - t : t;
-}
+// Which pairs have their two fans plugged in the wrong way round. On the
+// device a linked B takes A's swap too and puts its own on top, but how B is
+// plugged in has nothing to do with A, so that's undone here. setWiring() in
+// the page does it the other way round.
+const wiringOf = ({ a, b }) => ({ a: a.swap, b: b.link ? a.swap !== b.swap : b.swap });
 
-// What the two fans of a pair end up doing: {in, out}, each f(x) -> 0..255.
-// Same as pairSpeeds() in the sketch.
-function fanCurves(breath, settings, pair) {
-  const s = settings[pair];
-  const base = pair === 'b' && s.link
-    ? fanCurves(breath, settings, 'a')
-    : { in: makeCurve(breath[pair].pin), out: makeCurve(breath[pair].pout) };
-  const play = (f) => (x) => f(pairTime(s, x)) * s.depth;
-  return s.swap ? { in: play(base.out), out: play(base.in) } : { in: play(base.in), out: play(base.out) };
+// What a pair breathes, with its strength: {in, out}, each f(x) -> 0..255.
+function breathCurves(breath, settings, pair) {
+  const linked = pair === 'b' && settings.b.link;
+  const { pin, pout } = linked ? breath.a : breath[pair];
+  const depth = settings[pair].depth * (linked ? settings.a.depth : 1);
+  const fin = makeCurve(pin);
+  const fout = makeCurve(pout);
+  return { in: (x) => fin(x) * depth, out: (x) => fout(x) * depth };
 }
 
 // polyline (viewBox units) of a curve over the whole breath
@@ -219,15 +212,16 @@ function curvePolyline(f, steps = 250) {
 //   send()      everything that has to arrive. `replaces` lists the live
 //               edits it makes pointless: whatever of them is still waiting
 //               is dropped.
+//               `wanted` is asked when its turn comes: false = don't send.
 //   sendLive()  while dragging: only the newest value is sent. `key` says
 //               which edits are the same thing being dragged.
 function useOrderedCommands(deviceId, sendCommand) {
   const chain = useRef(Promise.resolve());
   const waiting = useRef({});  // key -> {params} of the live edit in the queue
 
-  const send = (capability, params = {}, replaces = [capability]) => {
+  const send = (capability, params = {}, replaces = [capability], wanted = () => true) => {
     replaces.forEach((key) => delete waiting.current[key]);
-    chain.current = chain.current.then(() => sendCommand(deviceId, capability, params));
+    chain.current = chain.current.then(() => (wanted() ? sendCommand(deviceId, capability, params) : undefined));
   };
 
   const sendLive = (capability, params, key = capability) => {
@@ -275,36 +269,33 @@ function Plot({ period, children }) {
   );
 }
 
-function Curve({ f, color }) {
+function Curve({ f, color, dashed }) {
   const line = curvePolyline(f);
   return (
     <>
-      <polygon points={`0,${H} ${line} ${W},${H}`} fill={color} fillOpacity={0.22} />
-      <polyline points={line} fill="none" stroke={color} strokeWidth={2} vectorEffect="non-scaling-stroke" />
+      {!dashed && <polygon points={`0,${H} ${line} ${W},${H}`} fill={color} fillOpacity={0.22} />}
+      <polyline points={line} fill="none" stroke={color} strokeWidth={2} vectorEffect="non-scaling-stroke"
+        strokeDasharray={dashed ? '6 5' : undefined} />
     </>
   );
 }
 
 // The moving line. Telemetry only says where the breath is once a second, so
 // it advances by itself in between, straight on the DOM: the page doesn't
-// re-render for it. `settings` moves it the way that pair is played (delayed,
-// backwards); without them it's the breath itself.
-function Playhead({ clock, settings }) {
+// re-render for it.
+function Playhead({ clock }) {
   const ref = useRef(null);
   const { t, at, period, rate, running } = clock;
-  const shift = settings ? settings.shift : 0;
-  const reverse = settings ? settings.reverse : false;
   useEffect(() => {
     let raf;
     const loop = () => {
       const ms = running ? t + Math.max(0, performance.now() - at) * rate : t;
-      const x = pairTime({ shift, reverse }, (ms % period) / period);
-      if (ref.current) ref.current.style.left = `${x * 100}%`;
+      if (ref.current) ref.current.style.left = `${((ms % period) / period) * 100}%`;
       raf = requestAnimationFrame(loop);
     };
     raf = requestAnimationFrame(loop);
     return () => cancelAnimationFrame(raf);
-  }, [t, at, period, rate, running, shift, reverse]);
+  }, [t, at, period, rate, running]);
 
   return (
     <div ref={ref} style={{
@@ -313,37 +304,12 @@ function Playhead({ clock, settings }) {
   );
 }
 
-// What a pair's two fans really do, after everything (read-only).
-function Preview({ label, note, fans, on, period, clock, live }) {
-  return (
-    <div style={{ margin: '10px 0' }}>
-      <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'baseline', gap: 12 }}>
-        <span><b>{label}</b> <span className="dim">{note}</span></span>
-        <span className="dim" style={{ fontVariantNumeric: 'tabular-nums' }}>
-          <span style={{ color: INHALE }}>inhale {live.in ?? '-'}</span>
-          {' · '}
-          <span style={{ color: EXHALE }}>exhale {live.out ?? '-'}</span>
-        </span>
-      </div>
-      <div style={{
-        position: 'relative', height: PREVIEW_PX, overflow: 'hidden', border: '1px solid var(--border)',
-        borderRadius: 6, background: 'var(--code-bg)', opacity: on ? 1 : 0.4,
-      }}>
-        <Plot period={period}>
-          {on && <Curve f={fans.in} color={INHALE} />}
-          {on && <Curve f={fans.out} color={EXHALE} />}
-        </Plot>
-        {clock && <Playhead clock={clock} />}
-      </div>
-    </div>
-  );
-}
-
 // ── one fan's lane ────────────────────────────────────────────────────────
 // Drag a point to move it. Drag from the line to add a point there. Click a
 // point in delete mode (or right-click it any time) to remove it. `saved`
-// (points, or null when unknown) is drawn dashed while it's different.
-function Lane({ label, note, color, points, onChange, saved, period, clock, settings, deleteMode }) {
+// (points, or null when unknown) is drawn dashed while it's different. `live`
+// is what that fan is getting now. `readOnly`: just look.
+function Lane({ label, color, points, onChange, saved, period, clock, live, deleteMode, readOnly }) {
   const boxRef = useRef(null);
   const drag = useRef(null);  // index of the point being dragged
   const [hover, setHover] = useState(null);  // 'point' | 'line' | null
@@ -386,7 +352,7 @@ function Lane({ label, note, color, points, onChange, saved, period, clock, sett
   };
 
   const onPointerDown = (e) => {
-    if (e.button === 2) return;  // right-click is handled by onContextMenu
+    if (readOnly || e.button === 2) return;  // right-click is handled by onContextMenu
     const at = locate(e);
     const i = hitPoint(at);
 
@@ -411,6 +377,7 @@ function Lane({ label, note, color, points, onChange, saved, period, clock, sett
   };
 
   const onPointerMove = (e) => {
+    if (readOnly) return;
     const at = locate(e);
     if (drag.current !== null) {
       moveTo(drag.current, at);
@@ -425,7 +392,8 @@ function Lane({ label, note, color, points, onChange, saved, period, clock, sett
   };
 
   let cursor = 'default';
-  if (deleteMode) cursor = hover === 'point' ? 'pointer' : 'default';
+  if (readOnly) cursor = 'default';
+  else if (deleteMode) cursor = hover === 'point' ? 'pointer' : 'default';
   else if (dragging) cursor = 'grabbing';
   else if (hover === 'point') cursor = 'grab';
   else if (hover === 'line') cursor = 'copy';
@@ -433,9 +401,9 @@ function Lane({ label, note, color, points, onChange, saved, period, clock, sett
   return (
     <div style={{ margin: '10px 0' }}>
       <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'baseline' }}>
-        <span><b style={{ color }}>{label}</b> <span className="dim">{note}</span></span>
+        <b style={{ color }}>{label}</b>
         <span className="dim" style={{ fontVariantNumeric: 'tabular-nums' }}>
-          {points.length} points
+          now {live ?? '-'}
         </span>
       </div>
       <div
@@ -457,6 +425,7 @@ function Lane({ label, note, color, points, onChange, saved, period, clock, sett
         onPointerLeave={() => drag.current === null && setHover(null)}
         onContextMenu={(e) => {
           e.preventDefault();
+          if (readOnly) return;
           const i = hitPoint(locate(e));
           if (i >= 0) remove(i);
         }}
@@ -468,9 +437,9 @@ function Lane({ label, note, color, points, onChange, saved, period, clock, sett
               strokeWidth={1} strokeDasharray="4 4" vectorEffect="non-scaling-stroke" />
           )}
         </Plot>
-        {clock && <Playhead clock={clock} settings={settings} />}
+        {clock && <Playhead clock={clock} />}
         {/* points as HTML so they stay round while the svg stretches */}
-        {points.map((p, i) => (
+        {!readOnly && points.map((p, i) => (
           <div
             key={i}
             style={{
@@ -515,123 +484,113 @@ function Toggle({ on, onClick, title, children }) {
 }
 
 // ── one pair ──────────────────────────────────────────────────────────────
-// pair: 'a' | 'b'. curves: its {pin, pout}. settings: see settingsFrom().
+// pair: 'a' | 'b'. curves: the {pin, pout} it plays. settings: see
+// settingsFrom(). locked: a fan is being tested, nothing here can change.
 //   onCurves({pin?, pout?})   a live curve edit
 //   onPreset(name)
 //   onCopy()                  take the other pair's curves
+//   onLink(bool)              b only: play A's curves, or its own
 //   setNow({..})              change settings and save them
 //   setLive(key, value)       same, while a slider is being dragged
-function PairCard({ pair, curves, saved, settings, period, clock, onCurves, onPreset, onCopy, setNow, setLive }) {
+function PairCard({
+  id, pair, curves, saved, settings, period, clock, live, locked, onCurves, onPreset, onCopy, onLink, setNow, setLive,
+}) {
   const [deleteMode, setDeleteMode] = useState(false);
-  const name = pair.toUpperCase();
-  const other = pair === 'a' ? 'B' : 'A';
+  const { on, depth } = settings;
   const linked = pair === 'b' && settings.link;
-  const { on, swap, reverse, shift, depth } = settings;
-  const isRelation = ({ set }) => (set.link
-    ? Object.keys(set).every((k) => settings[k] === set[k])
-    : !settings.link);
+  const readOnly = linked || locked;
+  // set with an earlier version of this page, and still making the fans do
+  // something else than what's drawn
+  const leftover = settings.reverse || settings.shift > 0;
+
+  const lane = (label, color, key, value) => (
+    <Lane label={label} color={color} points={curves[key]} onChange={(p) => onCurves({ [key]: p })}
+      saved={saved && !linked ? saved[key] : null} period={period} clock={clock} live={value}
+      deleteMode={deleteMode && !readOnly} readOnly={readOnly} />
+  );
 
   return (
-    <section className="card">
-      <h3>Pair {name}</h3>
-
-      <div style={ROW}>
-        <Toggle on={on} onClick={() => setNow({ on: true })}>On</Toggle>
-        <Toggle on={!on} onClick={() => setNow({ on: false })}>Off</Toggle>
-      </div>
-
-      {pair === 'b' && (
-        <>
-          <div style={ROW}>
-            <span>B plays:</span>
-            {RELATIONS.map((r) => (
-              <Toggle key={r.name} on={isRelation(r)} title={r.title} onClick={() => setNow(r.set)}>{r.name}</Toggle>
-            ))}
+    <section className="card" style={{ minWidth: 0 }}>
+      <fieldset disabled={locked} style={{ ...FIELDSET, opacity: locked ? 0.5 : 1 }}>
+        <div style={{ ...ROW, marginTop: 0, justifyContent: 'space-between' }}>
+          <h3 style={{ margin: 0 }}>{pair.toUpperCase()}</h3>
+          <div style={{ ...ROW, margin: 0 }}>
+            {pair === 'b' && (
+              <>
+                <Toggle on={linked} onClick={() => onLink(true)}>Same as A</Toggle>
+                <Toggle on={!linked} onClick={() => onLink(false)}>Own curves</Toggle>
+              </>
+            )}
+            <Toggle on={on} title="Turn this pair on or off" onClick={() => setNow({ on: !on })}>
+              {on ? 'On' : 'Off'}
+            </Toggle>
           </div>
-          {linked && (
-            <p className="dim">
-              B follows A, with A's own settings included: change A and B changes with it.
-              What you set below goes on top. B's own curves are kept for when you
-              go back to "Own curves".
-            </p>
-          )}
-        </>
-      )}
+        </div>
 
-      {!linked && (
-        <>
+        {leftover && (
           <div style={ROW}>
-            <span>Presets:</span>
-            {Object.keys(PRESETS).map((p) => (
-              <button key={p} className="jog-btn" onClick={() => onPreset(p)}>{p}</button>
-            ))}
+            <span>Still set to play backwards or late, from before.</span>
+            <button className="jog-btn" onClick={() => setNow({})}>Play it normally</button>
           </div>
+        )}
 
-          <Lane label="Inhale" note={swap ? 'plays on the exhale fan' : ''} color={INHALE}
-            points={curves.pin} onChange={(p) => onCurves({ pin: p })} saved={saved && saved.pin}
-            period={period} clock={clock} settings={settings} deleteMode={deleteMode} />
-          <Lane label="Exhale" note={swap ? 'plays on the inhale fan' : ''} color={EXHALE}
-            points={curves.pout} onChange={(p) => onCurves({ pout: p })} saved={saved && saved.pout}
-            period={period} clock={clock} settings={settings} deleteMode={deleteMode} />
+        <div style={{ opacity: on ? 1 : 0.4 }}>
+          {lane('Inhale', INHALE, 'pin', live.in)}
+          {lane('Exhale', EXHALE, 'pout', live.out)}
+        </div>
 
-          <div style={ROW}>
-            <button
-              className="jog-btn"
-              style={deleteMode ? { ...ON, color: DELETE } : null}
-              onClick={() => setDeleteMode((d) => !d)}
-            >
-              {deleteMode ? 'Delete mode: on' : 'Delete mode'}
-            </button>
-            <button className="jog-btn" onClick={() => onCurves({ pin: [] })}>Clear inhale</button>
-            <button className="jog-btn" onClick={() => onCurves({ pout: [] })}>Clear exhale</button>
-            <button className="jog-btn" onClick={onCopy}>Copy {other}'s curves here</button>
-          </div>
-        </>
-      )}
+        <Slider id={`${id}-${pair}-depth`} label="Strength" value={depth}
+          readout={`${Math.round(depth * 100)}%`} min={0} max={1} step={0.01}
+          onChange={(v) => setLive('depth', v)} onCommit={() => setNow({ depth })} />
 
-      <div style={ROW}>
-        <span>Play it:</span>
-        <Toggle on={swap} title="The inhale curve goes to the exhale fan and the other way round"
-          onClick={() => setNow({ swap: !swap })}>
-          Inhale ⇄ exhale
-        </Toggle>
-        <Toggle on={reverse} title="From the end of the breath to the start"
-          onClick={() => setNow({ reverse: !reverse })}>
-          Backwards
-        </Toggle>
-      </div>
-      <Slider id={`pair-${pair}-shift`} label={linked ? 'After A' : 'Delay'} value={shift}
-        readout={`${((shift / 1000) * period / 1000).toFixed(2)} s`} min={0} max={990} step={10}
-        onChange={(v) => setLive('shift', v)} onCommit={() => setNow({ shift })} />
-      <Slider id={`pair-${pair}-depth`} label="Strength" value={depth}
-        readout={`${Math.round(depth * 100)}%`} min={0} max={1} step={0.01}
-        onChange={(v) => setLive('depth', v)} onCommit={() => setNow({ depth })} />
+        {linked ? (
+          <p className="dim">Plays A's curves. Its strength is on top of A's.</p>
+        ) : (
+          <>
+            <div style={ROW}>
+              {Object.keys(PRESETS).map((p) => (
+                <button key={p} className="jog-btn" title="Sets the breath length too" onClick={() => onPreset(p)}>{p}</button>
+              ))}
+            </div>
+            <div style={ROW}>
+              <button
+                className="jog-btn"
+                style={deleteMode ? { ...ON, color: DELETE } : null}
+                onClick={() => setDeleteMode((d) => !d)}
+              >
+                {deleteMode ? 'Delete points: on' : 'Delete points'}
+              </button>
+              <button className="jog-btn" onClick={() => onCurves({ pin: [] })}>Clear inhale</button>
+              <button className="jog-btn" onClick={() => onCurves({ pout: [] })}>Clear exhale</button>
+              <button className="jog-btn" onClick={onCopy}>Copy from {pair === 'a' ? 'B' : 'A'}</button>
+            </div>
+          </>
+        )}
+      </fieldset>
     </section>
   );
 }
 
-// a pair's settings in a few words, next to its preview
-function describe(pair, s) {
-  if (!s.on) return 'off';
-  const words = [];
-  if (pair === 'b') words.push(s.link ? 'follows A' : 'own curves');
-  if (s.swap) words.push('inhale ⇄ exhale');
-  if (s.reverse) words.push('backwards');
-  if (s.shift) words.push('delayed');
-  return words.join(', ');
-}
-
 // ── page ──────────────────────────────────────────────────────────────────
 export default function BreathePage({ node, sendCommand, error }) {
+  const id = node.device_id;
   const caps = node.capabilities || { publishes: [], subscribes: [] };
   const telemetry = node.telemetry || {};
   const config = node.config || {};
   const device = fromConfig(config);  // what it's playing now
   const oldSketch = !device && Array.isArray(config.in);  // from before there were two pairs
-  const { send, sendLive } = useOrderedCommands(node.device_id, sendCommand);
+  const { send, sendLive } = useOrderedCommands(id, sendCommand);
+
+  // The fan being tested: {fan: 'a.in', and how things were before it:
+  // settings, running, saved}. See startTest().
+  const [test, setTest] = useState(null);
+  const testing = useRef(null);  // test.fan, for commands still waiting in the queue
+  const resumeAfterTest = useRef(true);  // was it breathing before the test?
+  const [testSpeed, setTestSpeed] = useState(50);
 
   // The draft follows the device, except from an edit until the device
-  // reports that same breath back (a moment after you stop dragging).
+  // reports that same breath back (a moment after you stop dragging), and
+  // while a test is playing something else on it.
   const [draft, setDraft] = useState(() => device || calmBreath());
   const [dirty, setDirty] = useState(false);
   // The breath in flash, as far as this page has seen: the device only
@@ -643,7 +602,7 @@ export default function BreathePage({ node, sendCommand, error }) {
   if (deviceKey !== seenKey) {
     setSeenKey(deviceKey);
     if (device && device.inFlash) setFlashed(device);
-    if (device && !dirty) setDraft(device);
+    if (device && !dirty && !test) setDraft(device);
   }
   const matchesDevice = !!device && sameBreath(device, draft);
   if (dirty && matchesDevice) setDirty(false);
@@ -659,11 +618,11 @@ export default function BreathePage({ node, sendCommand, error }) {
     });
   };
 
-  // the whole breath again, in case a live edit got lost on the way
-  const saveToDevice = () => {
+  // the whole breath again: to save it, or to put it back after a test
+  const sendDraft = (extra) => {
     send('PERIOD', { value: draft.period });
     send('CURVE', curveParams('a', draft.a), ['CURVE:a']);
-    send('CURVE', { ...curveParams('b', draft.b), save: true }, ['CURVE:b']);
+    send('CURVE', { ...curveParams('b', draft.b), ...extra }, ['CURVE:b']);
   };
 
   const revert = () => {
@@ -674,6 +633,7 @@ export default function BreathePage({ node, sendCommand, error }) {
 
   // Pair settings: what the device reports, with the ones just changed here
   // on top for a moment, so buttons and sliders don't wait for the round trip.
+  // During a test they're the ones from before it.
   const [held, setHeld] = useState({});
   const holdTimer = useRef(null);
   const hold = (p, patch) => {
@@ -681,11 +641,15 @@ export default function BreathePage({ node, sendCommand, error }) {
     clearTimeout(holdTimer.current);
     holdTimer.current = setTimeout(() => setHeld({}), HOLD_MS);
   };
-  const settings = {
+  const settings = test ? test.settings : {
     a: { ...settingsFrom(config.a), ...held.a },
     b: { ...settingsFrom(config.b), ...held.b },
   };
-  const setPairNow = (p, patch) => {
+  const wiring = wiringOf(settings);
+
+  // reverse and shift aren't offered here: any change clears them
+  const setPairNow = (p, change) => {
+    const patch = { ...change, reverse: false, shift: 0 };
     hold(p, patch);
     send('PAIR', { pair: p, ...patch, save: true }, Object.keys(patch).map((k) => `PAIR:${p}:${k}`));
   };
@@ -712,55 +676,174 @@ export default function BreathePage({ node, sendCommand, error }) {
   // config is republished the moment PAUSE/RESUME lands; telemetry lags up to a second
   const running = typeof config.running === 'boolean' ? config.running : telemetry.running !== 0;
 
+  // ── testing one fan ─────────────────────────────────────────────────────
+  // The sketch has no command for a single fan, so a test plays a flat curve
+  // on that output with everything else at zero, only in the device's RAM.
+  // Ending it brings back what's in flash (REVERT), plus the curves that
+  // weren't saved yet.
+  const testCurve = (fan, speed) => {
+    const [pair, output] = fan.split('.');
+    const v = Math.round(speed * 2.55);
+    return { pair, in: output === 'in' ? [v, v] : [0, 0], out: output === 'out' ? [v, v] : [0, 0] };
+  };
+
+  const endTest = (resume) => {
+    testing.current = null;
+    touched.current.depth = false;
+    setTest(null);
+    setDirty(true);  // keep the draft until the device is back on it
+    hold('a', test.settings.a);
+    hold('b', test.settings.b);
+    send('PAUSE');
+    send('REVERT', {}, ['TEST']);
+    if (!test.saved) sendDraft();
+    if (resume) send('RESUME');
+  };
+
+  const startTest = (fan) => {
+    if (test && test.fan === fan) {
+      endTest(test.running);
+      return;
+    }
+    const pair = fan[0];
+    testing.current = fan;
+    if (!test) resumeAfterTest.current = running;
+    touched.current.depth = true;  // the slider keeps showing the real one
+    setTest({ ...(test || { settings, running, saved: isSaved }), fan });
+
+    const wanted = () => testing.current === fan;
+    const plain = { on: true, swap: false, reverse: false, shift: 0, depth: 1 };
+    send('PAUSE', {}, ['TEST'], wanted);
+    send('CURVE', testCurve(fan, testSpeed), [], wanted);
+    send('PAIR', { pair, ...plain, ...(pair === 'b' ? { link: false } : {}) }, [], wanted);
+    send('PAIR', { pair: pair === 'a' ? 'b' : 'a', on: false }, [], wanted);
+    send('DEPTH', { value: 1 }, [], wanted);
+    send('RESUME', {}, [], wanted);
+  };
+
+  const changeTestSpeed = (speed) => {
+    setTestSpeed(speed);
+    if (test) sendLive('CURVE', testCurve(test.fan, speed), 'TEST');
+  };
+
+  // leaving the page in the middle of a test: back to the saved breath, or
+  // to being stopped (closing the whole tab doesn't get here)
+  useEffect(() => () => {
+    if (!testing.current) return;
+    testing.current = null;
+    const restore = () => sendCommand(id, 'REVERT', {});
+    if (resumeAfterTest.current) restore();
+    else sendCommand(id, 'PAUSE', {}).then(restore);
+  }, [id, sendCommand]);
+
+  // Stop doesn't wait for its turn. The second one, in the queue, is for a
+  // RESUME that was already on its way.
+  const stop = () => {
+    sendCommand(id, 'PAUSE', {});
+    if (test) endTest(false);
+    else send('PAUSE');
+  };
+  const breathe = () => {
+    if (test) endTest(true);
+    else send('RESUME');
+  };
+
+  // ── how the fans are plugged in ─────────────────────────────────────────
+  // The opposite of wiringOf(): B's swap on the device depends on A's when
+  // it's linked, so B may need a change to stay as it was.
+  const setWiring = (next, link = settings.b.link) => {
+    if (test) endTest(test.running);
+    const swapB = link ? next.a !== next.b : next.b;
+    if (next.a !== settings.a.swap) setPairNow('a', { swap: next.a });
+    if (swapB !== settings.b.swap || link !== settings.b.link) setPairNow('b', { link, swap: swapB });
+  };
+
   // Where the breath was at the last telemetry, for the playheads
   const [tick, setTick] = useState(null);
   useEffect(() => {
     if (typeof telemetry.t === 'number') setTick({ t: telemetry.t, at: performance.now() });
   }, [telemetry.t, telemetry.millis]);
-  const clock = tick && node.online ? {
+  const clock = tick && node.online && !test ? {
     ...tick,
     period: (device && device.period) || draft.period,
     rate: typeof config.rate === 'number' ? config.rate : 1,
     running,
   } : null;
 
-  const preview = (p) => {
-    const fans = fanCurves(draft, settings, p);
-    return { in: (x) => fans.in(x) * depth, out: (x) => fans.out(x) * depth };
+  // what each output gets now, and the same by what the fan on it does
+  const outputs = {
+    a: { in: telemetry.inhale, out: telemetry.exhale },
+    b: { in: telemetry.inhale_b, out: telemetry.exhale_b },
   };
+  const outputFor = (p, role) => (wiring[p] ? { in: 'out', out: 'in' }[role] : role);
+  const liveOf = (p) => ({ in: outputs[p][outputFor(p, 'in')], out: outputs[p][outputFor(p, 'out')] });
+
+  const breathA = breathCurves(draft, settings, 'a');
+  const breathB = breathCurves(draft, settings, 'b');
+  const scaled = (f) => (x) => f(x) * depth;
+  const showB = settings.b.on && (!settings.a.on || !settings.b.link || settings.b.depth !== 1);
 
   const pairCard = (p) => {
     const other = p === 'a' ? 'b' : 'a';
     return (
       <PairCard
+        id={id}
         pair={p}
-        curves={draft[p]}
+        curves={p === 'b' && settings.b.link ? draft.a : draft[p]}
         saved={flashed && flashed[p]}
         settings={settings[p]}
         period={draft.period}
         clock={clock}
+        live={liveOf(p)}
+        locked={!!test}
         onCurves={(patch) => edit({ [p]: { ...draft[p], ...patch } })}
         onPreset={(name) => {
           const { period, pin, pout } = PRESETS[name]();
           edit({ period, [p]: { pin, pout } });
         }}
         onCopy={() => edit({ [p]: draft[other] })}
+        onLink={(link) => setWiring(wiring, link)}
         setNow={(patch) => setPairNow(p, patch)}
         setLive={(key, value) => setPairLive(p, key, value)}
       />
     );
   };
 
+  const testButton = (p, role) => {
+    const output = outputFor(p, role);
+    const fan = `${p}.${output}`;
+    return (
+      <button key={fan} className="jog-btn" disabled={!device} aria-pressed={!!test && test.fan === fan}
+        style={{ color: role === 'in' ? INHALE : EXHALE, ...(test && test.fan === fan ? ON : {}) }}
+        onClick={() => startTest(fan)}>
+        {role === 'in' ? 'Inhale' : 'Exhale'} · GPIO{PINS[p][output]}
+      </button>
+    );
+  };
+
+  let state = '-';
+  if (test) state = 'testing one fan';
+  else if (device) state = running ? 'breathing' : 'stopped';
+
   return (
-    <div className="app device-page">
+    <div className="app device-page" style={{ maxWidth: 'none', width: '100%' }}>
       <Link className="back-link" to="/devices">&larr; Back to devices</Link>
 
-      <header className="header">
+      <header className="header" style={{ position: 'sticky', top: 0, zIndex: 5, background: '#0f172a', paddingTop: 10, alignItems: 'center' }}>
         <div>
-          <h2>Breathe <span className="device-id">{node.device_id}</span></h2>
-          <div className={`status-badge ${node.online ? 'connected' : 'disconnected'}`}>
-            {node.online ? 'Online' : 'Offline'}
+          <h2>Breathe <span className="device-id">{id}</span></h2>
+          <div style={{ ...ROW, margin: 0 }}>
+            <span className={`status-badge ${node.online ? 'connected' : 'disconnected'}`}>
+              {node.online ? 'Online' : 'Offline'}
+            </span>
+            <span className="dim">{state} · {node.zone || '-'} · fw {node.fw || '-'}</span>
           </div>
+        </div>
+        <div style={{ ...ROW, margin: 0 }}>
+          <button className="jog-btn" style={running && !test ? ON : null} onClick={breathe}>Breathe</button>
+          <button className="jog-btn halt-btn" style={{ fontSize: 16, padding: '12px 32px', ...(running ? {} : ON) }} onClick={stop}>
+            STOP
+          </button>
         </div>
       </header>
 
@@ -771,96 +854,128 @@ export default function BreathePage({ node, sendCommand, error }) {
         </div>
       )}
 
-      <div className="meta-row">
-        <span>Zone: <b>{node.zone || '-'}</b></span>
-        <span>FW: <b>{node.fw || '-'}</b></span>
-        <span>State: <b>{device ? (running ? 'breathing' : 'paused') : '-'}</b></span>
-      </div>
-
       <section className="card">
-        <h3>Breath</h3>
-        <p className="dim">What the four fans do over one breath; it loops. Pairs A and B share its length.</p>
-
-        <Preview label="A" note={describe('a', settings.a)} fans={preview('a')} on={settings.a.on}
-          period={draft.period} clock={clock} live={{ in: telemetry.inhale, out: telemetry.exhale }} />
-        <Preview label="B" note={describe('b', settings.b)} fans={preview('b')} on={settings.b.on}
-          period={draft.period} clock={clock} live={{ in: telemetry.inhale_b, out: telemetry.exhale_b }} />
-
-        <div style={ROW}>
-          <label htmlFor="breath-period">Breath length</label>
-          <input
-            id="breath-period"
-            type="number"
-            min={0.5}
-            max={120}
-            step={0.5}
-            value={draft.period / 1000}
-            onChange={(e) => {
-              const s = Number(e.target.value);
-              if (s >= 0.5 && s <= 120) edit({ period: Math.round(s * 1000) });
-            }}
-            style={{ width: 80 }}
-          />
-          <span>seconds</span>
-        </div>
-
-        <div style={ROW}>
-          <button className="jog-btn" style={isSaved ? null : ON} disabled={isSaved || oldSketch} onClick={saveToDevice}>
-            Save to device
-          </button>
-          <button className="jog-btn" disabled={!device || isSaved} onClick={revert}>
-            Back to saved version
-          </button>
-          <span className="dim">
-            {!device ? 'Device hasn\'t reported its curves yet.'
-              : isSaved ? 'Saved on device.'
-                : matchesDevice ? 'Playing on the device, not saved yet.'
-                  : 'Not on the device yet.'}
+        <div style={{ ...ROW, marginTop: 0, justifyContent: 'space-between' }}>
+          <h3 style={{ margin: 0 }}>Breath</h3>
+          <span>
+            <span style={{ color: INHALE }}>inhale</span>
+            {' · '}
+            <span style={{ color: EXHALE }}>exhale</span>
+            {showB && <span className="dim">{settings.a.on ? ' · A filled, B dashed' : ' · only B'}</span>}
           </span>
         </div>
-        <p className="dim">
-          Curves and breath length play right away but need "Save to device" to
-          survive a restart. Everything else (on/off, what B plays, backwards,
-          sliders) saves itself.
-        </p>
-        <p className="dim">
-          Curves: higher = faster. Drag a point to move it, drag from the line to
-          add one. Delete mode (or right-click a point) removes points. The dashed
-          line is the saved version, when it differs from yours. Presets also set
-          the breath length, for both pairs.
-        </p>
-      </section>
-
-      {pairCard('a')}
-      {pairCard('b')}
-
-      <section className="card">
-        <h3>Playback, all fans</h3>
-        <p className="dim">The fans follow as you drag; it's saved on the device when you let go of the slider.</p>
-        <div style={ROW}>
-          <button className="jog-btn" style={running ? ON : null} onClick={() => sendCommand(node.device_id, 'RESUME', {})}>
-            Breathe
-          </button>
-          <button className="jog-btn halt-btn" style={!running ? ON : null} onClick={() => sendCommand(node.device_id, 'PAUSE', {})}>
-            Pause
-          </button>
+        <div style={{
+          position: 'relative', height: BREATH_PX, overflow: 'hidden', border: '1px solid var(--border)',
+          borderRadius: 6, background: 'var(--code-bg)', opacity: test ? 0.5 : 1,
+        }}>
+          <Plot period={draft.period}>
+            {settings.a.on && <Curve f={scaled(breathA.in)} color={INHALE} />}
+            {settings.a.on && <Curve f={scaled(breathA.out)} color={EXHALE} />}
+            {showB && <Curve f={scaled(breathB.in)} color={INHALE} dashed />}
+            {showB && <Curve f={scaled(breathB.out)} color={EXHALE} dashed />}
+          </Plot>
+          {clock && <Playhead clock={clock} />}
         </div>
-        <Slider id="breath-rate" label="Rate" value={rate} readout={`${rate.toFixed(2)}×`} min={0.1} max={4} step={0.05}
-          onChange={(v) => { touched.current.rate = true; setRate(v); sendLive('RATE', { value: v }); }}
-          onCommit={() => commit('rate', 'RATE', rate)} />
-        <Slider id="breath-depth" label="Depth" value={depth} readout={`${Math.round(depth * 100)}%`} min={0} max={1} step={0.01}
-          onChange={(v) => { touched.current.depth = true; setDepth(v); sendLive('DEPTH', { value: v }); }}
-          onCommit={() => commit('depth', 'DEPTH', depth)} />
-        <Slider id="breath-min" label="Min duty" value={minDuty} readout={minDuty} min={0} max={200} step={1}
-          onChange={(v) => { touched.current.min = true; setMinDuty(v); sendLive('MIN', { value: v }); }}
-          onCommit={() => commit('min', 'MIN', minDuty)} />
-        <p className="dim">
-          Min duty: the lowest power the fans get whenever a curve is above zero. Raise
-          it if they stop at the quiet parts of the breath.
-        </p>
+
+        <fieldset disabled={!!test} style={{ ...FIELDSET, opacity: test ? 0.5 : 1 }}>
+          <div style={{ ...ROW, marginBottom: 0 }}>
+            <label htmlFor={`${id}-period`}>Length</label>
+            <input
+              id={`${id}-period`}
+              type="number"
+              min={0.5}
+              max={120}
+              step={0.5}
+              value={draft.period / 1000}
+              onChange={(e) => {
+                const s = Number(e.target.value);
+                if (s >= 0.5 && s <= 120) edit({ period: Math.round(s * 1000) });
+              }}
+              style={{ width: 80 }}
+            />
+            <span>seconds</span>
+            <button className="jog-btn" style={isSaved ? { opacity: 0.4 } : ON} disabled={isSaved || oldSketch}
+              onClick={() => sendDraft({ save: true })}>
+              Save to device
+            </button>
+            <button className="jog-btn" style={!device || isSaved ? { opacity: 0.4 } : null} disabled={!device || isSaved}
+              onClick={revert}>
+              Back to saved version
+            </button>
+            <span className="dim">
+              {!device ? 'Device hasn\'t reported its curves yet.'
+                : test ? 'Your curves come back when the test ends.'
+                  : isSaved ? 'Saved on device.'
+                    : matchesDevice ? 'Playing on the device, not saved yet.'
+                      : 'Not on the device yet.'}
+            </span>
+          </div>
+        </fieldset>
       </section>
 
-      <CommandPanel deviceId={node.device_id} capabilities={caps.subscribes || []} onCommand={sendCommand} />
+      <div style={COLUMNS}>
+        {pairCard('a')}
+        {pairCard('b')}
+      </div>
+      <p className="dim" style={{ marginTop: 8 }}>
+        Drag a point to move it, drag from the line to add one, right-click a point to remove it. The thin
+        dashed line is the saved version. Only the curves and the length need "Save to device", the rest saves itself.
+      </p>
+
+      <div style={COLUMNS}>
+        <section className="card" style={{ minWidth: 0 }}>
+          <h3 style={{ marginTop: 0 }}>Test one fan</h3>
+          <p className="dim">
+            Only that fan turns. Click it again to go back. If the wrong fan of the pair turns, press "Cables swapped".
+          </p>
+          {['a', 'b'].map((p) => (
+            <div key={p} style={ROW}>
+              <b style={{ width: 16 }}>{p.toUpperCase()}</b>
+              {testButton(p, 'in')}
+              {testButton(p, 'out')}
+              <Toggle on={wiring[p]} title="The inhale and exhale fans of this pair are plugged in the wrong way round"
+                onClick={() => setWiring({ ...wiring, [p]: !wiring[p] })}>
+                Cables swapped: {wiring[p] ? 'yes' : 'no'}
+              </Toggle>
+            </div>
+          ))}
+          <Slider id={`${id}-test-speed`} label="Test speed" value={testSpeed} readout={`${testSpeed}%`} min={0} max={100} step={1}
+            onChange={changeTestSpeed} onCommit={() => {}} />
+          <p className="dim" style={{ fontVariantNumeric: 'tabular-nums' }}>
+            Sent now (0 to 255): {['a', 'b'].flatMap((p) => ['in', 'out'].map((o) => (
+              `GPIO${PINS[p][o]} = ${outputs[p][o] ?? '-'}`))).join(' · ')}
+          </p>
+          {!running && !test && (
+            <p>
+              Stopped: all four should read 0. A fan that still turns at 0 isn't getting the signal on its
+              blue wire, or is a model that never stops completely.
+            </p>
+          )}
+        </section>
+
+        <section className="card" style={{ minWidth: 0 }}>
+          <fieldset disabled={!!test} style={{ ...FIELDSET, opacity: test ? 0.5 : 1 }}>
+            <h3 style={{ marginTop: 0 }}>All fans</h3>
+            <Slider id={`${id}-rate`} label="Rate" value={rate} readout={`${rate.toFixed(2)}×`} min={0.1} max={4} step={0.05}
+              onChange={(v) => { touched.current.rate = true; setRate(v); sendLive('RATE', { value: v }); }}
+              onCommit={() => commit('rate', 'RATE', rate)} />
+            <Slider id={`${id}-depth`} label="Depth" value={depth} readout={`${Math.round(depth * 100)}%`} min={0} max={1} step={0.01}
+              onChange={(v) => { touched.current.depth = true; setDepth(v); sendLive('DEPTH', { value: v }); }}
+              onCommit={() => commit('depth', 'DEPTH', depth)} />
+            <Slider id={`${id}-min`} label="Min duty" value={minDuty} readout={minDuty} min={0} max={200} step={1}
+              onChange={(v) => { touched.current.min = true; setMinDuty(v); sendLive('MIN', { value: v }); }}
+              onCommit={() => commit('min', 'MIN', minDuty)} />
+            <p className="dim">
+              Min duty: the lowest power the fans get whenever a curve is above zero. Raise
+              it if they stop at the quiet parts of the breath.
+            </p>
+          </fieldset>
+        </section>
+      </div>
+
+      <div style={{ marginTop: 16 }}>
+        <CommandPanel deviceId={id} capabilities={caps.subscribes || []} onCommand={sendCommand} />
+      </div>
     </div>
   );
 }
