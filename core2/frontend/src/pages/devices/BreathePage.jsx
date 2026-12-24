@@ -2,9 +2,14 @@ import React, { useEffect, useRef, useState } from 'react';
 import { Link } from 'react-router-dom';
 import CommandPanel from '../../components/CommandPanel';
 
-// breathe — esp32C3_breathe, two 4-wire PWM fans blowing into the same
-// funnel: one inhales, the other exhales. A breath is two curves (one per
-// fan) looped over `period` ms.
+// breathe — esp32C3_breathe, two pairs (A and B) of 4-wire PWM fans. In each
+// pair one fan inhales and the other exhales. A breath is two curves per pair
+// (one per fan) looped over `period` ms, the same period for both pairs.
+//
+// Pair B either plays curves of its own or is linked to A: then it does what
+// A does, and its own swap / backwards / delay / strength go on top of that.
+// The device works all that out (pairSpeeds() in the sketch); fanCurves()
+// here does the same sum to draw the result.
 //
 // Each curve is edited here as a few control points joined by a smooth line
 // (monotone cubic, so it never overshoots past a point: flat stays flat, a
@@ -17,8 +22,12 @@ import CommandPanel from '../../components/CommandPanel';
 // in the device's RAM. "Save to device" sends them once more with save: true,
 // which puts them in flash; config.saved says which of the two it is.
 //
-//   CURVE   {period, in: [..], out: [..], pin: [[t,v]..], pout: [[t,v]..], save}
+//   CURVE   {pair: 'a'|'b', in: [..], out: [..], pin: [[t,v]..], pout: [[t,v]..], save}
 //           t = 0..999 (thousandths of the breath), v = 0..255
+//           save keeps both pairs' curves and the period
+//   PERIOD  {value, save}  ms
+//   PAIR    {pair, on, swap, reverse, shift: 0..999, depth: 0..1, link, save}
+//           any subset; link only for b
 //   REVERT  back to the breath in flash
 //   PAUSE / RESUME
 //   RATE  {value, save}  0.1..10   time multiplier
@@ -32,9 +41,11 @@ const MAX_POINTS = 32;  // firmware limit per curve
 const W = 1000;         // viewBox width
 const H = 200;          // viewBox height per lane
 const LANE_PX = 170;    // lane height on screen
+const PREVIEW_PX = 90;  // same, for the read-only result
 const HIT_POINT_PX = 12;
 const HIT_LINE_PX = 12;
 const LIVE_MS = 120;    // pause before each live edit, the ones in between are skipped
+const HOLD_MS = 3000;   // how long a pair setting shown here waits for the device to report it
 const INHALE = '#3b82f6';
 const EXHALE = '#f97316';
 const DELETE = '#ef4444';
@@ -111,8 +122,21 @@ const PRESETS = {
   Hold: () => ({ period: 10000, pin: [pt(0, 0), pt(0.15, 200), pt(0.3, 0)], pout: [pt(0.6, 0), pt(0.75, 200), pt(0.9, 0)] }),
 };
 
+// What B can do with respect to A, as one-click choices. They only set these
+// four; the switches and sliders of pair B fine-tune from there.
+const PLAIN = { swap: false, reverse: false, shift: 0 };
+const RELATIONS = [
+  { name: 'Own curves', set: { ...PLAIN, link: false } },
+  { name: 'Same as A', set: { ...PLAIN, link: true } },
+  { name: 'Opposite of A', set: { ...PLAIN, link: true, swap: true }, title: 'B exhales while A inhales' },
+  { name: 'A backwards', set: { ...PLAIN, link: true, reverse: true }, title: 'A\'s breath played from the end to the start' },
+  { name: 'Opposite + backwards', set: { ...PLAIN, link: true, swap: true, reverse: true } },
+  { name: 'Half a breath after A', set: { ...PLAIN, link: true, shift: 500 } },
+];
+
 const samePoints = (a, b) => a.length === b.length && a.every((p, i) => p.t === b[i].t && p.v === b[i].v);
-const sameBreath = (a, b) => a.period === b.period && samePoints(a.pin, b.pin) && samePoints(a.pout, b.pout);
+const samePair = (a, b) => samePoints(a.pin, b.pin) && samePoints(a.pout, b.pout);
+const sameBreath = (x, y) => x.period === y.period && samePair(x.a, y.a) && samePair(x.b, y.b);
 
 // Points from the device, or — for curves saved without points (older
 // firmware, or samples sent by hand) — one point every 8th sample. A curve
@@ -130,22 +154,56 @@ function pointsFromConfig(raw, samples) {
 }
 
 function fromConfig(config) {
-  if (!config || !Array.isArray(config.in) || !Array.isArray(config.out)) return null;
+  const { a, b } = config;
+  if (![a, b].every((p) => p && Array.isArray(p.in) && Array.isArray(p.out))) return null;
+  const pair = (p) => ({ pin: pointsFromConfig(p.pin, p.in), pout: pointsFromConfig(p.pout, p.out) });
   return {
     period: config.period || 8000,
-    pin: pointsFromConfig(config.pin, config.in),
-    pout: pointsFromConfig(config.pout, config.out),
+    a: pair(a),
+    b: pair(b),
     inFlash: config.saved !== false,
   };
 }
 
-const curveParams = (breath) => ({
-  period: breath.period,
-  in: toSamples(breath.pin),
-  out: toSamples(breath.pout),
-  pin: breath.pin.map((p) => [p.t, p.v]),
-  pout: breath.pout.map((p) => [p.t, p.v]),
+const settingsFrom = (p = {}) => ({
+  on: p.on !== false,
+  link: p.link === true,
+  swap: p.swap === true,
+  reverse: p.reverse === true,
+  shift: typeof p.shift === 'number' ? p.shift : 0,
+  depth: typeof p.depth === 'number' ? Math.round(p.depth * 100) / 100 : 1,
 });
+
+const curveParams = (pair, { pin, pout }) => ({
+  pair,
+  in: toSamples(pin),
+  out: toSamples(pout),
+  pin: pin.map((p) => [p.t, p.v]),
+  pout: pout.map((p) => [p.t, p.v]),
+});
+
+const calmBreath = () => {
+  const { period, pin, pout } = PRESETS.Calm();
+  return { period, a: { pin, pout }, b: { pin, pout } };
+};
+
+// Where in its curves a pair is when the breath is at x (both 0..1).
+function pairTime(s, x) {
+  let t = x - s.shift / 1000;
+  if (t < 0) t += 1;
+  return s.reverse ? 1 - t : t;
+}
+
+// What the two fans of a pair end up doing: {in, out}, each f(x) -> 0..255.
+// Same as pairSpeeds() in the sketch.
+function fanCurves(breath, settings, pair) {
+  const s = settings[pair];
+  const base = pair === 'b' && s.link
+    ? fanCurves(breath, settings, 'a')
+    : { in: makeCurve(breath[pair].pin), out: makeCurve(breath[pair].pout) };
+  const play = (f) => (x) => f(pairTime(s, x)) * s.depth;
+  return s.swap ? { in: play(base.out), out: play(base.in) } : { in: play(base.in), out: play(base.out) };
+}
 
 // polyline (viewBox units) of a curve over the whole breath
 function curvePolyline(f, steps = 250) {
@@ -158,31 +216,32 @@ function curvePolyline(f, steps = 250) {
 // Commands are separate HTTP requests, so two sent close together can swap
 // places on the way, and the device would be left on the older one. These go
 // out one at a time, each after the backend has passed on the previous one.
-//   send()      everything that has to arrive. `replaces` names the live
+//   send()      everything that has to arrive. `replaces` lists the live
 //               edits it makes pointless: whatever of them is still waiting
 //               is dropped.
-//   sendLive()  while dragging: only the newest value is sent.
+//   sendLive()  while dragging: only the newest value is sent. `key` says
+//               which edits are the same thing being dragged.
 function useOrderedCommands(deviceId, sendCommand) {
   const chain = useRef(Promise.resolve());
-  const waiting = useRef({});  // capability -> {params} of the live edit in the queue
+  const waiting = useRef({});  // key -> {params} of the live edit in the queue
 
-  const send = (capability, params = {}, replaces = capability) => {
-    delete waiting.current[replaces];
+  const send = (capability, params = {}, replaces = [capability]) => {
+    replaces.forEach((key) => delete waiting.current[key]);
     chain.current = chain.current.then(() => sendCommand(deviceId, capability, params));
   };
 
-  const sendLive = (capability, params) => {
-    if (waiting.current[capability]) {
-      waiting.current[capability].params = params;
+  const sendLive = (capability, params, key = capability) => {
+    if (waiting.current[key]) {
+      waiting.current[key].params = params;
       return;
     }
     const edit = { params };
-    waiting.current[capability] = edit;
+    waiting.current[key] = edit;
     chain.current = chain.current
       .then(() => new Promise((resolve) => setTimeout(resolve, LIVE_MS)))
       .then(() => {
-        if (waiting.current[capability] !== edit) return undefined;  // dropped by send()
-        delete waiting.current[capability];
+        if (waiting.current[key] !== edit) return undefined;  // dropped by send()
+        delete waiting.current[key];
         return sendCommand(deviceId, capability, edit.params);
       });
   };
@@ -190,11 +249,101 @@ function useOrderedCommands(deviceId, sendCommand) {
   return { send, sendLive };
 }
 
+// ── drawing ───────────────────────────────────────────────────────────────
+// The stretched svg behind every lane: grid, time marks, then the curves.
+function Plot({ period, children }) {
+  const seconds = period / 1000;
+  const tickEvery = seconds > 20 ? 5 : seconds > 6 ? 1 : 0.5;
+  const ticks = [];
+  for (let s = tickEvery; s < seconds - 1e-9; s += tickEvery) ticks.push(s);
+
+  return (
+    <svg
+      viewBox={`0 0 ${W} ${H}`}
+      preserveAspectRatio="none"
+      style={{ position: 'absolute', inset: 0, width: '100%', height: '100%', display: 'block', pointerEvents: 'none' }}
+    >
+      {[0.25, 0.5, 0.75].map((g) => (
+        <line key={g} x1={0} x2={W} y1={H * g} y2={H * g} stroke="var(--border)" vectorEffect="non-scaling-stroke" />
+      ))}
+      {ticks.map((s) => (
+        <line key={s} x1={(s / seconds) * W} x2={(s / seconds) * W} y1={0} y2={H}
+          stroke="var(--border)" vectorEffect="non-scaling-stroke" />
+      ))}
+      {children}
+    </svg>
+  );
+}
+
+function Curve({ f, color }) {
+  const line = curvePolyline(f);
+  return (
+    <>
+      <polygon points={`0,${H} ${line} ${W},${H}`} fill={color} fillOpacity={0.22} />
+      <polyline points={line} fill="none" stroke={color} strokeWidth={2} vectorEffect="non-scaling-stroke" />
+    </>
+  );
+}
+
+// The moving line. Telemetry only says where the breath is once a second, so
+// it advances by itself in between, straight on the DOM: the page doesn't
+// re-render for it. `settings` moves it the way that pair is played (delayed,
+// backwards); without them it's the breath itself.
+function Playhead({ clock, settings }) {
+  const ref = useRef(null);
+  const { t, at, period, rate, running } = clock;
+  const shift = settings ? settings.shift : 0;
+  const reverse = settings ? settings.reverse : false;
+  useEffect(() => {
+    let raf;
+    const loop = () => {
+      const ms = running ? t + Math.max(0, performance.now() - at) * rate : t;
+      const x = pairTime({ shift, reverse }, (ms % period) / period);
+      if (ref.current) ref.current.style.left = `${x * 100}%`;
+      raf = requestAnimationFrame(loop);
+    };
+    raf = requestAnimationFrame(loop);
+    return () => cancelAnimationFrame(raf);
+  }, [t, at, period, rate, running, shift, reverse]);
+
+  return (
+    <div ref={ref} style={{
+      position: 'absolute', top: 0, bottom: 0, width: 2, marginLeft: -1, background: 'var(--text-h)', pointerEvents: 'none',
+    }} />
+  );
+}
+
+// What a pair's two fans really do, after everything (read-only).
+function Preview({ label, note, fans, on, period, clock, live }) {
+  return (
+    <div style={{ margin: '10px 0' }}>
+      <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'baseline', gap: 12 }}>
+        <span><b>{label}</b> <span className="dim">{note}</span></span>
+        <span className="dim" style={{ fontVariantNumeric: 'tabular-nums' }}>
+          <span style={{ color: INHALE }}>inhale {live.in ?? '-'}</span>
+          {' · '}
+          <span style={{ color: EXHALE }}>exhale {live.out ?? '-'}</span>
+        </span>
+      </div>
+      <div style={{
+        position: 'relative', height: PREVIEW_PX, overflow: 'hidden', border: '1px solid var(--border)',
+        borderRadius: 6, background: 'var(--code-bg)', opacity: on ? 1 : 0.4,
+      }}>
+        <Plot period={period}>
+          {on && <Curve f={fans.in} color={INHALE} />}
+          {on && <Curve f={fans.out} color={EXHALE} />}
+        </Plot>
+        {clock && <Playhead clock={clock} />}
+      </div>
+    </div>
+  );
+}
+
 // ── one fan's lane ────────────────────────────────────────────────────────
 // Drag a point to move it. Drag from the line to add a point there. Click a
 // point in delete mode (or right-click it any time) to remove it. `saved`
 // (points, or null when unknown) is drawn dashed while it's different.
-function Lane({ label, color, points, onChange, saved, phase, period, live, deleteMode }) {
+function Lane({ label, note, color, points, onChange, saved, period, clock, settings, deleteMode }) {
   const boxRef = useRef(null);
   const drag = useRef(null);  // index of the point being dragged
   const [hover, setHover] = useState(null);  // 'point' | 'line' | null
@@ -281,18 +430,12 @@ function Lane({ label, color, points, onChange, saved, phase, period, live, dele
   else if (hover === 'point') cursor = 'grab';
   else if (hover === 'line') cursor = 'copy';
 
-  const line = curvePolyline(f);
-  const seconds = period / 1000;
-  const tickEvery = seconds > 20 ? 5 : seconds > 6 ? 1 : 0.5;
-  const ticks = [];
-  for (let s = tickEvery; s < seconds - 1e-9; s += tickEvery) ticks.push(s);
-
   return (
     <div style={{ margin: '10px 0' }}>
       <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'baseline' }}>
-        <b style={{ color }}>{label}</b>
+        <span><b style={{ color }}>{label}</b> <span className="dim">{note}</span></span>
         <span className="dim" style={{ fontVariantNumeric: 'tabular-nums' }}>
-          {points.length} points{typeof live === 'number' ? ` · duty now ${live}` : ''}
+          {points.length} points
         </span>
       </div>
       <div
@@ -318,29 +461,14 @@ function Lane({ label, color, points, onChange, saved, phase, period, live, dele
           if (i >= 0) remove(i);
         }}
       >
-        <svg
-          viewBox={`0 0 ${W} ${H}`}
-          preserveAspectRatio="none"
-          style={{ position: 'absolute', inset: 0, width: '100%', height: '100%', display: 'block', pointerEvents: 'none' }}
-        >
-          {[0.25, 0.5, 0.75].map((g) => (
-            <line key={g} x1={0} x2={W} y1={H * g} y2={H * g} stroke="var(--border)" vectorEffect="non-scaling-stroke" />
-          ))}
-          {ticks.map((s) => (
-            <line key={s} x1={(s / seconds) * W} x2={(s / seconds) * W} y1={0} y2={H}
-              stroke="var(--border)" vectorEffect="non-scaling-stroke" />
-          ))}
-          <polygon points={`0,${H} ${line} ${W},${H}`} fill={color} fillOpacity={0.22} />
-          <polyline points={line} fill="none" stroke={color} strokeWidth={2} vectorEffect="non-scaling-stroke" />
+        <Plot period={period}>
+          <Curve f={f} color={color} />
           {saved && !samePoints(saved, points) && (
             <polyline points={curvePolyline(makeCurve(saved))} fill="none" stroke="var(--text)"
               strokeWidth={1} strokeDasharray="4 4" vectorEffect="non-scaling-stroke" />
           )}
-          {typeof phase === 'number' && (
-            <line x1={phase * W} x2={phase * W} y1={0} y2={H} stroke="var(--text-h)" strokeWidth={2}
-              vectorEffect="non-scaling-stroke" />
-          )}
-        </svg>
+        </Plot>
+        {clock && <Playhead clock={clock} settings={settings} />}
         {/* points as HTML so they stay round while the svg stretches */}
         {points.map((p, i) => (
           <div
@@ -378,17 +506,133 @@ function Slider({ id, label, value, readout, min, max, step, onChange, onCommit 
   );
 }
 
+function Toggle({ on, onClick, title, children }) {
+  return (
+    <button className="jog-btn" style={on ? ON : null} aria-pressed={on} title={title} onClick={onClick}>
+      {children}
+    </button>
+  );
+}
+
+// ── one pair ──────────────────────────────────────────────────────────────
+// pair: 'a' | 'b'. curves: its {pin, pout}. settings: see settingsFrom().
+//   onCurves({pin?, pout?})   a live curve edit
+//   onPreset(name)
+//   onCopy()                  take the other pair's curves
+//   setNow({..})              change settings and save them
+//   setLive(key, value)       same, while a slider is being dragged
+function PairCard({ pair, curves, saved, settings, period, clock, onCurves, onPreset, onCopy, setNow, setLive }) {
+  const [deleteMode, setDeleteMode] = useState(false);
+  const name = pair.toUpperCase();
+  const other = pair === 'a' ? 'B' : 'A';
+  const linked = pair === 'b' && settings.link;
+  const { on, swap, reverse, shift, depth } = settings;
+  const isRelation = ({ set }) => (set.link
+    ? Object.keys(set).every((k) => settings[k] === set[k])
+    : !settings.link);
+
+  return (
+    <section className="card">
+      <h3>Pair {name}</h3>
+
+      <div style={ROW}>
+        <Toggle on={on} onClick={() => setNow({ on: true })}>On</Toggle>
+        <Toggle on={!on} onClick={() => setNow({ on: false })}>Off</Toggle>
+      </div>
+
+      {pair === 'b' && (
+        <>
+          <div style={ROW}>
+            <span>B plays:</span>
+            {RELATIONS.map((r) => (
+              <Toggle key={r.name} on={isRelation(r)} title={r.title} onClick={() => setNow(r.set)}>{r.name}</Toggle>
+            ))}
+          </div>
+          {linked && (
+            <p className="dim">
+              B follows A, with A's own settings included: change A and B changes with it.
+              What you set below goes on top. B's own curves are kept for when you
+              go back to "Own curves".
+            </p>
+          )}
+        </>
+      )}
+
+      {!linked && (
+        <>
+          <div style={ROW}>
+            <span>Presets:</span>
+            {Object.keys(PRESETS).map((p) => (
+              <button key={p} className="jog-btn" onClick={() => onPreset(p)}>{p}</button>
+            ))}
+          </div>
+
+          <Lane label="Inhale" note={swap ? 'plays on the exhale fan' : ''} color={INHALE}
+            points={curves.pin} onChange={(p) => onCurves({ pin: p })} saved={saved && saved.pin}
+            period={period} clock={clock} settings={settings} deleteMode={deleteMode} />
+          <Lane label="Exhale" note={swap ? 'plays on the inhale fan' : ''} color={EXHALE}
+            points={curves.pout} onChange={(p) => onCurves({ pout: p })} saved={saved && saved.pout}
+            period={period} clock={clock} settings={settings} deleteMode={deleteMode} />
+
+          <div style={ROW}>
+            <button
+              className="jog-btn"
+              style={deleteMode ? { ...ON, color: DELETE } : null}
+              onClick={() => setDeleteMode((d) => !d)}
+            >
+              {deleteMode ? 'Delete mode: on' : 'Delete mode'}
+            </button>
+            <button className="jog-btn" onClick={() => onCurves({ pin: [] })}>Clear inhale</button>
+            <button className="jog-btn" onClick={() => onCurves({ pout: [] })}>Clear exhale</button>
+            <button className="jog-btn" onClick={onCopy}>Copy {other}'s curves here</button>
+          </div>
+        </>
+      )}
+
+      <div style={ROW}>
+        <span>Play it:</span>
+        <Toggle on={swap} title="The inhale curve goes to the exhale fan and the other way round"
+          onClick={() => setNow({ swap: !swap })}>
+          Inhale ⇄ exhale
+        </Toggle>
+        <Toggle on={reverse} title="From the end of the breath to the start"
+          onClick={() => setNow({ reverse: !reverse })}>
+          Backwards
+        </Toggle>
+      </div>
+      <Slider id={`pair-${pair}-shift`} label={linked ? 'After A' : 'Delay'} value={shift}
+        readout={`${((shift / 1000) * period / 1000).toFixed(2)} s`} min={0} max={990} step={10}
+        onChange={(v) => setLive('shift', v)} onCommit={() => setNow({ shift })} />
+      <Slider id={`pair-${pair}-depth`} label="Strength" value={depth}
+        readout={`${Math.round(depth * 100)}%`} min={0} max={1} step={0.01}
+        onChange={(v) => setLive('depth', v)} onCommit={() => setNow({ depth })} />
+    </section>
+  );
+}
+
+// a pair's settings in a few words, next to its preview
+function describe(pair, s) {
+  if (!s.on) return 'off';
+  const words = [];
+  if (pair === 'b') words.push(s.link ? 'follows A' : 'own curves');
+  if (s.swap) words.push('inhale ⇄ exhale');
+  if (s.reverse) words.push('backwards');
+  if (s.shift) words.push('delayed');
+  return words.join(', ');
+}
+
 // ── page ──────────────────────────────────────────────────────────────────
 export default function BreathePage({ node, sendCommand, error }) {
   const caps = node.capabilities || { publishes: [], subscribes: [] };
   const telemetry = node.telemetry || {};
   const config = node.config || {};
   const device = fromConfig(config);  // what it's playing now
+  const oldSketch = !device && Array.isArray(config.in);  // from before there were two pairs
   const { send, sendLive } = useOrderedCommands(node.device_id, sendCommand);
 
   // The draft follows the device, except from an edit until the device
   // reports that same breath back (a moment after you stop dragging).
-  const [draft, setDraft] = useState(() => device || PRESETS.Calm());
+  const [draft, setDraft] = useState(() => device || calmBreath());
   const [dirty, setDirty] = useState(false);
   // The breath in flash, as far as this page has seen: the device only
   // reports the one it's playing.
@@ -405,22 +649,49 @@ export default function BreathePage({ node, sendCommand, error }) {
   if (dirty && matchesDevice) setDirty(false);
   const isSaved = matchesDevice && device.inFlash;
 
+  // patch: any of period, a, b. Only what changed is sent.
   const edit = (patch) => {
-    const next = { ...draft, ...patch };
-    setDraft(next);
+    setDraft({ ...draft, ...patch });
     setDirty(true);
-    sendLive('CURVE', curveParams(next));
+    if (patch.period) sendLive('PERIOD', { value: patch.period });
+    ['a', 'b'].forEach((p) => {
+      if (patch[p]) sendLive('CURVE', curveParams(p, patch[p]), `CURVE:${p}`);
+    });
   };
 
-  const [deleteMode, setDeleteMode] = useState(false);
-
   // the whole breath again, in case a live edit got lost on the way
-  const saveToDevice = () => send('CURVE', { ...curveParams(draft), save: true });
+  const saveToDevice = () => {
+    send('PERIOD', { value: draft.period });
+    send('CURVE', curveParams('a', draft.a), ['CURVE:a']);
+    send('CURVE', { ...curveParams('b', draft.b), save: true }, ['CURVE:b']);
+  };
 
   const revert = () => {
-    send('REVERT', {}, 'CURVE');
+    send('REVERT', {}, ['PERIOD', 'CURVE:a', 'CURVE:b']);
     if (flashed || device) setDraft(flashed || device);
     setDirty(false);
+  };
+
+  // Pair settings: what the device reports, with the ones just changed here
+  // on top for a moment, so buttons and sliders don't wait for the round trip.
+  const [held, setHeld] = useState({});
+  const holdTimer = useRef(null);
+  const hold = (p, patch) => {
+    setHeld((h) => ({ ...h, [p]: { ...h[p], ...patch } }));
+    clearTimeout(holdTimer.current);
+    holdTimer.current = setTimeout(() => setHeld({}), HOLD_MS);
+  };
+  const settings = {
+    a: { ...settingsFrom(config.a), ...held.a },
+    b: { ...settingsFrom(config.b), ...held.b },
+  };
+  const setPairNow = (p, patch) => {
+    hold(p, patch);
+    send('PAIR', { pair: p, ...patch, save: true }, Object.keys(patch).map((k) => `PAIR:${p}:${k}`));
+  };
+  const setPairLive = (p, key, value) => {
+    hold(p, { [key]: value });
+    sendLive('PAIR', { pair: p, [key]: value }, `PAIR:${p}:${key}`);
   };
 
   // Playback settings: follow the device, except while a slider is being moved.
@@ -441,29 +712,44 @@ export default function BreathePage({ node, sendCommand, error }) {
   // config is republished the moment PAUSE/RESUME lands; telemetry lags up to a second
   const running = typeof config.running === 'boolean' ? config.running : telemetry.running !== 0;
 
-  // Playhead: telemetry only says where the breath is once a second, so
-  // advance it locally between ticks.
-  const [phase, setPhase] = useState(null);
-  const tick = useRef({ t: null, at: 0 });
+  // Where the breath was at the last telemetry, for the playheads
+  const [tick, setTick] = useState(null);
   useEffect(() => {
-    if (typeof telemetry.t === 'number') tick.current = { t: telemetry.t, at: performance.now() };
+    if (typeof telemetry.t === 'number') setTick({ t: telemetry.t, at: performance.now() });
   }, [telemetry.t, telemetry.millis]);
-  const devicePeriod = (device && device.period) || draft.period;
-  const deviceRate = typeof config.rate === 'number' ? config.rate : 1;
-  useEffect(() => {
-    let raf;
-    const loop = () => {
-      const { t, at } = tick.current;
-      if (t === null || !node.online) setPhase(null);
-      else {
-        const ms = running ? t + (performance.now() - at) * deviceRate : t;
-        setPhase((ms % devicePeriod) / devicePeriod);
-      }
-      raf = requestAnimationFrame(loop);
-    };
-    raf = requestAnimationFrame(loop);
-    return () => cancelAnimationFrame(raf);
-  }, [devicePeriod, deviceRate, running, node.online]);
+  const clock = tick && node.online ? {
+    ...tick,
+    period: (device && device.period) || draft.period,
+    rate: typeof config.rate === 'number' ? config.rate : 1,
+    running,
+  } : null;
+
+  const preview = (p) => {
+    const fans = fanCurves(draft, settings, p);
+    return { in: (x) => fans.in(x) * depth, out: (x) => fans.out(x) * depth };
+  };
+
+  const pairCard = (p) => {
+    const other = p === 'a' ? 'b' : 'a';
+    return (
+      <PairCard
+        pair={p}
+        curves={draft[p]}
+        saved={flashed && flashed[p]}
+        settings={settings[p]}
+        period={draft.period}
+        clock={clock}
+        onCurves={(patch) => edit({ [p]: { ...draft[p], ...patch } })}
+        onPreset={(name) => {
+          const { period, pin, pout } = PRESETS[name]();
+          edit({ period, [p]: { pin, pout } });
+        }}
+        onCopy={() => edit({ [p]: draft[other] })}
+        setNow={(patch) => setPairNow(p, patch)}
+        setLive={(key, value) => setPairLive(p, key, value)}
+      />
+    );
+  };
 
   return (
     <div className="app device-page">
@@ -479,6 +765,11 @@ export default function BreathePage({ node, sendCommand, error }) {
       </header>
 
       {error && <div className="error-banner">{error}</div>}
+      {oldSketch && (
+        <div className="error-banner">
+          This device still has the sketch for one pair of fans. Flash the current esp32C3_breathe to use this page.
+        </div>
+      )}
 
       <div className="meta-row">
         <span>Zone: <b>{node.zone || '-'}</b></span>
@@ -488,20 +779,12 @@ export default function BreathePage({ node, sendCommand, error }) {
 
       <section className="card">
         <h3>Breath</h3>
-        <p className="dim">
-          Each fan's speed over one breath; it loops. Higher = faster. Drag a
-          point to move it, drag from the line to add one. Delete mode (or
-          right-click a point) removes points. The fans follow your changes right
-          away; save them to keep them after a restart. The dashed line is the
-          saved version, when it differs from yours.
-        </p>
+        <p className="dim">What the four fans do over one breath; it loops. Pairs A and B share its length.</p>
 
-        <div style={ROW}>
-          <span>Presets:</span>
-          {Object.keys(PRESETS).map((name) => (
-            <button key={name} className="jog-btn" onClick={() => edit(PRESETS[name]())}>{name}</button>
-          ))}
-        </div>
+        <Preview label="A" note={describe('a', settings.a)} fans={preview('a')} on={settings.a.on}
+          period={draft.period} clock={clock} live={{ in: telemetry.inhale, out: telemetry.exhale }} />
+        <Preview label="B" note={describe('b', settings.b)} fans={preview('b')} on={settings.b.on}
+          period={draft.period} clock={clock} live={{ in: telemetry.inhale_b, out: telemetry.exhale_b }} />
 
         <div style={ROW}>
           <label htmlFor="breath-period">Breath length</label>
@@ -519,27 +802,10 @@ export default function BreathePage({ node, sendCommand, error }) {
             style={{ width: 80 }}
           />
           <span>seconds</span>
-          <button
-            className="jog-btn"
-            style={deleteMode ? { ...ON, color: DELETE } : null}
-            onClick={() => setDeleteMode((d) => !d)}
-          >
-            {deleteMode ? 'Delete mode: on' : 'Delete mode'}
-          </button>
-        </div>
-
-        <Lane label="Inhale" color={INHALE} points={draft.pin} onChange={(p) => edit({ pin: p })}
-          saved={flashed && flashed.pin} phase={phase} period={draft.period} live={telemetry.inhale} deleteMode={deleteMode} />
-        <Lane label="Exhale" color={EXHALE} points={draft.pout} onChange={(p) => edit({ pout: p })}
-          saved={flashed && flashed.pout} phase={phase} period={draft.period} live={telemetry.exhale} deleteMode={deleteMode} />
-
-        <div style={ROW}>
-          <button className="jog-btn" onClick={() => edit({ pin: [] })}>Clear inhale</button>
-          <button className="jog-btn" onClick={() => edit({ pout: [] })}>Clear exhale</button>
         </div>
 
         <div style={ROW}>
-          <button className="jog-btn" style={isSaved ? null : ON} disabled={isSaved} onClick={saveToDevice}>
+          <button className="jog-btn" style={isSaved ? null : ON} disabled={isSaved || oldSketch} onClick={saveToDevice}>
             Save to device
           </button>
           <button className="jog-btn" disabled={!device || isSaved} onClick={revert}>
@@ -552,10 +818,24 @@ export default function BreathePage({ node, sendCommand, error }) {
                   : 'Not on the device yet.'}
           </span>
         </div>
+        <p className="dim">
+          Curves and breath length play right away but need "Save to device" to
+          survive a restart. Everything else (on/off, what B plays, backwards,
+          sliders) saves itself.
+        </p>
+        <p className="dim">
+          Curves: higher = faster. Drag a point to move it, drag from the line to
+          add one. Delete mode (or right-click a point) removes points. The dashed
+          line is the saved version, when it differs from yours. Presets also set
+          the breath length, for both pairs.
+        </p>
       </section>
 
+      {pairCard('a')}
+      {pairCard('b')}
+
       <section className="card">
-        <h3>Playback</h3>
+        <h3>Playback, all fans</h3>
         <p className="dim">The fans follow as you drag; it's saved on the device when you let go of the slider.</p>
         <div style={ROW}>
           <button className="jog-btn" style={running ? ON : null} onClick={() => sendCommand(node.device_id, 'RESUME', {})}>
