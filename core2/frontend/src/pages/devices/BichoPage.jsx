@@ -29,6 +29,9 @@ const AMBER = '#fbbf24';
 const TRACK = '#374151';
 const ROW = { display: 'flex', flexWrap: 'wrap', gap: 8, margin: '8px 0', alignItems: 'center' };
 const NUM = { fontVariantNumeric: 'tabular-nums' };
+// The cards fill the whole width: as many columns as fit, one in a narrow window.
+const COLUMNS = { columnWidth: 340, columnGap: 16 };
+const CARD = { breakInside: 'avoid', marginBottom: 16 };
 const SMALL_BTN = { padding: '6px 10px', fontSize: 12 };
 
 const MIXES = ['Brightest one plays', 'Average of both', 'Sensor 1 = pitch, sensor 2 = loudness'];
@@ -110,7 +113,7 @@ function Sensor({ n, val, raw, slide, commit, set }) {
   const dark = val(`dark${n}`);
   const bright = val(`bright${n}`);
   return (
-    <div style={{ borderTop: '1px solid #374151', paddingTop: 10, marginTop: 10 }}>
+    <section className="card" style={CARD}>
       <div style={{ display: 'flex', justifyContent: 'space-between', gap: 12, fontSize: 13 }}>
         <label style={{ cursor: 'pointer' }}>
           <input type="checkbox" checked={on} onChange={(e) => set(`on${n}`, e.target.checked ? 1 : 0)} /> <b>Sensor {n}</b>
@@ -136,7 +139,7 @@ function Sensor({ n, val, raw, slide, commit, set }) {
           <p style={{ color: AMBER, fontSize: 12 }}>Dark and bright are the same, so this sensor does nothing.</p>
         )}
       </div>
-    </div>
+    </section>
   );
 }
 
@@ -203,7 +206,7 @@ export default function BichoPage({ node, sendCommand, error }) {
     : `${noteName(hzToMidi(t.hz))}, ${t.hz} Hz${muted ? ' (muted)' : ''}`;
 
   return (
-    <div className="app device-page">
+    <div className="app device-page" style={{ maxWidth: 'none', width: '100%' }}>
       <Link className="back-link" to="/devices">&larr; Back to devices</Link>
 
       <header className="header">
@@ -223,127 +226,125 @@ export default function BichoPage({ node, sendCommand, error }) {
         <span>Chip: <b>{typeof t.chip_temp === 'number' ? `${Math.round(t.chip_temp)} °C` : '-'}</b></span>
       </div>
 
-      <section className="card" style={{ marginBottom: 16 }}>
-        <h3>Now</h3>
-        <Meter label="Sensor 1" value={t.light1 ?? 0} readout={t.light1 === undefined ? '-' : pct(t.light1)} color={AMBER} />
-        <Meter label="Sensor 2" value={t.light2 ?? 0} readout={t.light2 === undefined ? '-' : pct(t.light2)} color={AMBER} />
-        <Meter label="Sound" value={t.amp ?? 0} readout={sound} color={muted ? TRACK : GREEN} />
-        <div style={{ ...ROW, fontSize: 13 }}>
-          <span>LEDs</span>
-          {Array.from({ length: NUM_LEDS }, (_, i) => {
-            const lit = i < (t.leds ?? 0);
-            return (
-              <span key={i} style={{
-                width: 14, height: 14, borderRadius: '50%', background: lit ? AMBER : TRACK,
-                boxShadow: lit ? `0 0 8px ${AMBER}` : 'none',
-              }} />
-            );
-          })}
+      <p className="dim" style={{ fontSize: 12, marginBottom: 12 }}>
+        {!hasConfig
+          ? 'This device hasn\'t reported its settings. Flash it with the current esp32C3_vertical sketch.'
+          : online
+            ? 'You hear changes while you drag. They are saved on the device when you let go.'
+            : 'Offline: these are the last settings it reported.'}
+      </p>
+
+      <fieldset disabled={!online} style={{ border: 0, padding: 0, margin: 0, minWidth: 0, opacity: online ? 1 : 0.6 }}>
+        <div style={COLUMNS}>
+          <section className="card" style={CARD}>
+            <h3>Now</h3>
+            <Meter label="Sensor 1" value={t.light1 ?? 0} readout={t.light1 === undefined ? '-' : pct(t.light1)} color={AMBER} />
+            <Meter label="Sensor 2" value={t.light2 ?? 0} readout={t.light2 === undefined ? '-' : pct(t.light2)} color={AMBER} />
+            <Meter label="Sound" value={t.amp ?? 0} readout={sound} color={muted ? TRACK : GREEN} />
+            <div style={{ ...ROW, fontSize: 13 }}>
+              <span>LEDs</span>
+              {Array.from({ length: NUM_LEDS }, (_, i) => {
+                const lit = i < (t.leds ?? 0);
+                return (
+                  <span key={i} style={{
+                    width: 14, height: 14, borderRadius: '50%', background: lit ? AMBER : TRACK,
+                    boxShadow: lit ? `0 0 8px ${AMBER}` : 'none',
+                  }} />
+                );
+              })}
+            </div>
+            <p className="dim" style={{ fontSize: 12 }}>Updated once a second; the bicho itself reacts right away.</p>
+          </section>
+
+          {hasConfig && (
+            <>
+              <section className="card" style={CARD}>
+                <h3>Try it</h3>
+                <p className="dim" style={{ fontSize: 12 }}>
+                  Plays as if there was this much light, to hear the settings without touching the sensors.
+                </p>
+                <Slider label="Light" value={testLight} format={pct} min={0} max={100}
+                  onSlide={setTestLight} onCommit={() => {}} />
+                <div style={ROW}>
+                  <button className="jog-btn" onClick={() => send('TEST', { light: testLight, ms: TEST_MS })}>
+                    Play {TEST_MS / 1000} s
+                  </button>
+                  <button className="jog-btn" onClick={() => send('TEST', { ms: 0 })}>Stop</button>
+                  <span className="dim" style={{ fontSize: 12 }}>{testing ? 'Testing, sensors ignored.' : ''}</span>
+                </div>
+              </section>
+
+              {[1, 2].map((n) => (
+                <Sensor key={n} n={n} val={val} raw={t[`raw${n}`]} slide={slide} commit={commit} set={set} />
+              ))}
+
+              <section className="card" style={CARD}>
+                <h3>Both sensors</h3>
+                <p className="dim" style={{ fontSize: 12 }}>
+                  To calibrate one: cover it, wait two seconds and press &quot;This is dark&quot;. Light it and
+                  press &quot;This is bright&quot;. It works whichever way the sensor is wired.
+                </p>
+                <Select label="Together" value={val('mix')} options={MIXES} onChange={(v) => set('mix', v)} />
+                <Slider label="Silent below" {...slider('thr')} format={pct} min={0} max={95}
+                  hint="Light needed before it starts to sound." />
+                <Slider label="Smoothing" {...slider('smooth')} format={ms} min={0} max={3000} step={10}
+                  hint="Evens out flicker, but reacts slower." />
+              </section>
+
+              <section className="card" style={CARD}>
+                <h3>Loudness</h3>
+                <button className={`jog-btn${muted ? ' active' : ''}`} onClick={() => set('mute', muted ? 0 : 1)}>
+                  {muted ? 'Muted, click to unmute' : 'Mute'}
+                </button>
+                <Slider label="Volume" {...slider('vol')} format={pct} min={0} max={100} />
+                <Slider label="Response" {...slider('curve')} format={(v) => (v / 100).toFixed(1)} min={30} max={400} step={10}
+                  hint="Low: loud with little light. High: only strong light makes it loud." />
+                <Slider label="Fade" {...slider('fade')} format={ms} min={5} max={3000}
+                  hint="How slowly the sound comes and goes." />
+              </section>
+
+              <section className="card" style={CARD}>
+                <h3>Notes</h3>
+                <Select label="Scale" value={val('scale')} options={SCALES} onChange={(v) => set('scale', v)} />
+                <Slider label="Lowest note" {...slider('root')} format={noteName} min={33} max={69} />
+                <Slider label="Range" {...slider('oct')} min={1} max={4}
+                  format={(v) => `${v} octave${v > 1 ? 's' : ''}, up to ${noteName(val('root') + v * 12)}`} />
+                <Slider label="Glide" {...slider('glide')} format={ms} min={1} max={3000}
+                  hint="How slowly it slides from one note to the next." />
+                <Slider label="Harmonics" {...slider('harm')} min={1} max={6}
+                  hint="1 is a pure, soft tone. 6 is the brightest." />
+              </section>
+
+              <section className="card" style={CARD}>
+                <h3>Echo</h3>
+                <Slider label="Amount" {...slider('echo')} format={pct} min={0} max={100} />
+                <Slider label="Repeats" {...slider('echofb')} format={pct} min={0} max={90} />
+                <Slider label="Time" {...slider('echoms')} format={ms} min={10} max={370} />
+              </section>
+
+              <section className="card" style={CARD}>
+                <h3>LEDs</h3>
+                <Select label="Mode" value={val('led')} options={LED_MODES} onChange={(v) => set('led', v)} />
+                <p className="dim" style={{ fontSize: 12 }}>
+                  They follow the sound before volume and mute, so they keep working when it&apos;s muted.
+                </p>
+              </section>
+
+              <div style={ROW}>
+                <button className="jog-btn"
+                  onClick={() => {
+                    if (!window.confirm('Put every setting back to its default? The sensors\' dark and bright values too.')) return;
+                    unsaved.current = {};
+                    setEdits({});
+                    send('RESET');
+                  }}>
+                  Reset all settings
+                </button>
+              </div>
+            </>
+          )}
         </div>
-        <p className="dim" style={{ fontSize: 12 }}>Updated once a second; the bicho itself reacts right away.</p>
-      </section>
-
-      {!hasConfig ? (
-        <section className="card" style={{ marginBottom: 16 }}>
-          <h3>Settings</h3>
-          <p className="dim">
-            This device hasn&apos;t reported its settings. Flash it with the current esp32C3_vertical sketch.
-          </p>
-        </section>
-      ) : (
-        <fieldset disabled={!online} style={{ border: 0, padding: 0, margin: 0, minWidth: 0, opacity: online ? 1 : 0.6 }}>
-          <p className="dim" style={{ fontSize: 12, marginBottom: 12 }}>
-            {online
-              ? 'You hear changes while you drag. They are saved on the device when you let go.'
-              : 'Offline: these are the last settings it reported.'}
-          </p>
-
-          <section className="card" style={{ marginBottom: 16 }}>
-            <h3>Try it</h3>
-            <p className="dim" style={{ fontSize: 12 }}>
-              Plays as if there was this much light, to hear the settings without touching the sensors.
-            </p>
-            <Slider label="Light" value={testLight} format={pct} min={0} max={100}
-              onSlide={setTestLight} onCommit={() => {}} />
-            <div style={ROW}>
-              <button className="jog-btn" onClick={() => send('TEST', { light: testLight, ms: TEST_MS })}>
-                Play {TEST_MS / 1000} s
-              </button>
-              <button className="jog-btn" onClick={() => send('TEST', { ms: 0 })}>Stop</button>
-              <span className="dim" style={{ fontSize: 12 }}>{testing ? 'Testing, sensors ignored.' : ''}</span>
-            </div>
-          </section>
-
-          <section className="card" style={{ marginBottom: 16 }}>
-            <h3>Light sensors</h3>
-            <p className="dim" style={{ fontSize: 12 }}>
-              Cover a sensor, wait two seconds and press &quot;This is dark&quot;. Light it and press
-              &quot;This is bright&quot;. It works whichever way the sensor is wired.
-            </p>
-            {[1, 2].map((n) => (
-              <Sensor key={n} n={n} val={val} raw={t[`raw${n}`]} slide={slide} commit={commit} set={set} />
-            ))}
-            <div style={{ borderTop: '1px solid #374151', marginTop: 10 }}>
-              <Select label="Together" value={val('mix')} options={MIXES} onChange={(v) => set('mix', v)} />
-              <Slider label="Silent below" {...slider('thr')} format={pct} min={0} max={95}
-                hint="Light needed before it starts to sound." />
-              <Slider label="Smoothing" {...slider('smooth')} format={ms} min={0} max={3000} step={10}
-                hint="Evens out flicker, but reacts slower." />
-            </div>
-          </section>
-
-          <section className="card" style={{ marginBottom: 16 }}>
-            <h3>Loudness</h3>
-            <button className={`jog-btn${muted ? ' active' : ''}`} onClick={() => set('mute', muted ? 0 : 1)}>
-              {muted ? 'Muted, click to unmute' : 'Mute'}
-            </button>
-            <Slider label="Volume" {...slider('vol')} format={pct} min={0} max={100} />
-            <Slider label="Response" {...slider('curve')} format={(v) => (v / 100).toFixed(1)} min={30} max={400} step={10}
-              hint="Low: loud with little light. High: only strong light makes it loud." />
-            <Slider label="Fade" {...slider('fade')} format={ms} min={5} max={3000}
-              hint="How slowly the sound comes and goes." />
-          </section>
-
-          <section className="card" style={{ marginBottom: 16 }}>
-            <h3>Notes</h3>
-            <Select label="Scale" value={val('scale')} options={SCALES} onChange={(v) => set('scale', v)} />
-            <Slider label="Lowest note" {...slider('root')} format={noteName} min={33} max={69} />
-            <Slider label="Range" {...slider('oct')} min={1} max={4}
-              format={(v) => `${v} octave${v > 1 ? 's' : ''}, up to ${noteName(val('root') + v * 12)}`} />
-            <Slider label="Glide" {...slider('glide')} format={ms} min={1} max={3000}
-              hint="How slowly it slides from one note to the next." />
-            <Slider label="Harmonics" {...slider('harm')} min={1} max={6}
-              hint="1 is a pure, soft tone. 6 is the brightest." />
-          </section>
-
-          <section className="card" style={{ marginBottom: 16 }}>
-            <h3>Echo</h3>
-            <Slider label="Amount" {...slider('echo')} format={pct} min={0} max={100} />
-            <Slider label="Repeats" {...slider('echofb')} format={pct} min={0} max={90} />
-            <Slider label="Time" {...slider('echoms')} format={ms} min={10} max={370} />
-          </section>
-
-          <section className="card" style={{ marginBottom: 16 }}>
-            <h3>LEDs</h3>
-            <Select label="Mode" value={val('led')} options={LED_MODES} onChange={(v) => set('led', v)} />
-            <p className="dim" style={{ fontSize: 12 }}>
-              They follow the sound before volume and mute, so they keep working when it&apos;s muted.
-            </p>
-          </section>
-
-          <div style={ROW}>
-            <button className="jog-btn"
-              onClick={() => {
-                if (!window.confirm('Put every setting back to its default? The sensors\' dark and bright values too.')) return;
-                unsaved.current = {};
-                setEdits({});
-                send('RESET');
-              }}>
-              Reset all settings
-            </button>
-          </div>
-        </fieldset>
-      )}
+      </fieldset>
 
       <CommandPanel deviceId={id} capabilities={(caps.subscribes || []).filter((c) => !HANDLED.includes(c))}
         onCommand={sendCommand} />
