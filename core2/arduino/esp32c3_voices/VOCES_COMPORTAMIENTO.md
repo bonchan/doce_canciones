@@ -65,10 +65,49 @@ Oleaje muy suave (dos senos lentos).
 - `meeting`: sube el piso, así el oleaje es todavía más chico.
 
 ### CANTA
-Reproduce el WAV completo cada algunos segundos, cada vez un poco más agudo o
-más grave.
-- `appearance`: frecuencia (más = más seguido).
-- `doubt`: cuánto se puede desafinar cada vez.
+Motor V4 (`canta_motor.h` + `canta_pcm.h`). Reproduce el WAV cada tanto, cada vez
+distinto.
+- `appearance`: cada cuánto. 0 = 6–10 min, 0.25 = 3–5 min, 0.5 = 1–2 min,
+  0.75 = 20–45 s, 1 = 5–15 s. También espera eso al arrancar.
+- `doubt`: cuánto cambia cada vez (tempo, registro, un tramo en vez del archivo
+  entero, una pausa en el medio). 0 = el WAV tal cual.
+- `doubt` necesita un WAV PCM mono de 16 bits a 44.1 kHz **sin metadatos**. Con
+  otro formato suena el original y lo avisa por Serial.
+- `AUDIO_PLAY` en CANTA hace una aparición con `doubt`, y no suena con MUTE.
+
+## La sala: silencio y confianza (PIR)
+
+Cada voz lee la telemetría de los PIR de su zona y decide sola qué hacer. El PIR
+no manda nada especial. Ver `entorno_rx.h`.
+
+1. Alguien se mueve: la voz se calla.
+2. Vuelve si hay calma por un rato, **o** si la persona sigue moviéndose y la voz
+   empieza a confiar.
+3. Si pasa mucho tiempo sin movimiento, olvida esa confianza.
+
+Se configura por nodo en la web:
+
+| Param | Qué es |
+|---|---|
+| `pirSilence` | cuánto se calla: 0 = ignora el PIR, 1 = silencio total |
+| `calmTime` | segundos sin movimiento hasta volver |
+| `trustTime` | segundos de movimiento hasta confiar. 0 = nunca |
+| `trustMemory` | segundos sin movimiento hasta olvidar |
+
+Lo que no se setea usa el valor propio de la voz (`confianza.h`):
+
+| Voz | pirSilence | calmTime | trustTime | trustMemory |
+|---|---|---|---|---|
+| CRUJE | 1 | 6 | 36 | 180 |
+| RESOPLA | 1 | 10 | 40 | 180 |
+| ACARICIA | 1 | 15 | 45 | 180 |
+| INTENTA | 1 | 20 | 50 | 180 |
+| SALPICA | 1 | 26 | 56 | 180 |
+| LLAMA | 1 | 37 | 67 | 180 |
+| CANTA | 1 | 43 | 73 | 180 |
+| VOZSEMILLA | 0 (suena al tocarla) | 31 | 61 | 180 |
+
+La vuelta tarda unos 10 s más. Sin PIR todas suenan normal.
 
 ## Lo que sí es común
 

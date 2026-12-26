@@ -656,6 +656,7 @@ static void setMuted(bool m) {
 // CICLO DE VIDA
 // ============================================================
 
+#include "canta_motor.h"
 static void iniciarOrganismo() {
 
     identificarVoz();
@@ -707,18 +708,7 @@ static void iniciarOrganismo() {
     }
 
 
-    if (vozActual == CANTA) {
-
-        estado.proximaAparicionMs =
-            millis() +
-            (unsigned long)
-            vozRandom(
-                22000.0f,
-                36000.0f
-            );
-    }
-
-
+    if(vozActual==CANTA){cantaAnterior=-1;cantaMemoria=0;cantaPrueba=false;}
     Serial.println("ORGANISMO: activo");
 }
 
@@ -1928,156 +1918,6 @@ static void comportamientoAcaricia(
 // CANTA
 // ============================================================
 
-static void programarSiguienteCanta(
-    float apar
-) {
-
-    float minimo =
-        3500.0f +
-        (
-            1.0f -
-            apar
-        ) *
-        9500.0f;
-
-
-    float variacion =
-        3500.0f +
-        (
-            1.0f -
-            apar
-        ) *
-        9000.0f;
-
-
-    estado.proximaAparicionMs =
-        millis() +
-        (unsigned long)(
-            minimo +
-            vozRandom(
-                0.0f,
-                variacion
-            )
-        );
-}
-
-
-static void comportamientoCanta(
-    float t,
-    const ParametrosPagina &d
-) {
-
-    float vol =
-        valorO(
-            volume,
-            d.volumen
-        );
-
-
-    float apar =
-        vozClamp(
-            valorO(
-                appearance,
-                d.aparicion
-            ),
-            0.0f,
-            1.0f
-        );
-
-
-    float dud =
-        vozClamp(
-            valorO(
-                doubt,
-                d.duda
-            ),
-            0.0f,
-            1.0f
-        );
-
-
-    if (
-        !estado.vozActiva &&
-        millis() >=
-        estado.proximaAparicionMs
-    ) {
-
-        float dispersion =
-            0.025f +
-            dud * 0.19f;
-
-
-        float direccion =
-            random(0, 2) == 0
-            ? -1.0f
-            : 1.0f;
-
-
-        float rate =
-            vozClamp(
-                1.0f +
-                direccion *
-                (
-                    0.008f +
-                    vozRandom(
-                        0.0f,
-                        dispersion
-                    )
-                ),
-                0.76f,
-                1.27f
-            );
-
-
-        audioBehaviorSetRateMultiplier(
-            rate
-        );
-
-
-        audioBehaviorStartFromBeginning();
-
-
-        estado.vozActiva =
-            audioBehaviorIsPlaying();
-
-
-        estado.inicioAparicionMs =
-            millis();
-
-
-        estado.apariciones++;
-
-
-        aplicarVolumen(
-            vol *
-            vozRandom(
-                0.82f,
-                1.0f
-            )
-        );
-    }
-
-
-    if (
-        estado.vozActiva &&
-        !audioBehaviorIsPlaying()
-    ) {
-
-        estado.vozActiva =
-            false;
-
-
-        aplicarVolumen(0.0f);
-
-
-        programarSiguienteCanta(
-            apar
-        );
-    }
-}
-
-
-// ============================================================
 // DISPATCHER
 // ============================================================
 

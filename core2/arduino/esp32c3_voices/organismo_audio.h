@@ -8,6 +8,8 @@
 #include <AudioOutputI2S.h>
 #include <AudioOutputMixer.h>
 
+#include "canta_pcm.h"
+#include <new>
 #define AUDIO_PATH "/audio.wav"
 
 // Los WAV de nodo que venimos usando están preparados a 44.1 kHz.
@@ -26,7 +28,7 @@ static AudioOutputMixer *audioMixer = nullptr;
 static AudioOutputMixerStub *mixA = nullptr;
 static AudioOutputMixerStub *mixB = nullptr;
 
-static AudioFileSourceLittleFS *wavSource = nullptr;
+static AudioFileSource *wavSource = nullptr;
 static AudioGeneratorWAV *wavGen = nullptr;
 
 static AudioFileSourceLittleFS *wavSourceB = nullptr;
@@ -235,8 +237,8 @@ void audioBehaviorSetRateMultiplier(float multiplier) {
     aplicarRateI2S();
 }
 
-bool audioBehaviorStartFromBeginning() {
-    if (!audioFile[0] || !LittleFS.exists(AUDIO_PATH)) {
+bool audioBehaviorStartFromBeginning(const CantaPlan* plan=nullptr) {
+    if (!LittleFS.exists(AUDIO_PATH) || (!audioFile[0] && strcasecmp(name,"CANTA")!=0)) {
         Serial.println("AUDIO: no audio uploaded yet");
         return false;
     }
@@ -253,7 +255,16 @@ bool audioBehaviorStartFromBeginning() {
     mixA->SetGain(behaviorGain);
     mixA->SetRate(AUDIO_BASE_SAMPLE_RATE);
 
-    wavSource = new AudioFileSourceLittleFS(AUDIO_PATH);
+    if(plan){
+        CantaPCM* lector=new(std::nothrow) CantaPCM(AUDIO_PATH,*plan);
+        if(lector && lector->getSize())wavSource=lector;
+        else{
+            delete lector;
+            Serial.println("CANTA: WAV incompatible o memoria insuficiente, uso original");
+            behaviorRate=1;
+        }
+    }
+    if(!wavSource)wavSource=new AudioFileSourceLittleFS(AUDIO_PATH);
     wavGen = new AudioGeneratorWAV();
 
     if (!wavGen->begin(wavSource, mixA)) {
@@ -305,7 +316,7 @@ void tickAudio() {
     // --------------------------------------------------------
     if (!audioDirectPlaying && strcmp(name, "VOZSEMILLA") == 0) {
 
-        AudioFileSourceLittleFS *principalSource =
+        AudioFileSource *principalSource =
             vozSemillaAEsPrincipal ? wavSource : wavSourceB;
 
         AudioGeneratorWAV *principalGen =

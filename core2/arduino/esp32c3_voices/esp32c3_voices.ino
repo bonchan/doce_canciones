@@ -1,11 +1,13 @@
 // ── device identity ───────────────────────────────────────────────────────────
 #define DEVICE_TYPE "voice"
 #define SCRIPT_NAME "esp32C3_voices"
-#define CAPS_PUBLISHES "[\"audio_playing\",\"muted\"]"
+#define CAPS_PUBLISHES "[\"audio_playing\",\"muted\",\"pir\",\"sala\",\"trust_s\"]"
 #define CAPS_SUBSCRIBES "[\"IDENTIFY\",\"ALTER\",\"SET\",\"AUDIO_UPDATE\",\"AUDIO_PLAY\",\"MUTE\"]"
 
 const char* ZONE = "fitofonias";
 
+// La config completa (publishConfig) no entra en los 512 bytes por defecto.
+#define MQTT_BUFFER_SIZE 1024
 #include "../device_base.h"
 
 // MAX98357A
@@ -33,11 +35,18 @@ float answer = NAN;
 float doubt = NAN;
 float appearance = NAN;
 
+// Reacción al PIR (ver confianza.h y entorno_rx.h).
+float pirSilence = NAN;
+float calmTime = NAN;
+float trustTime = NAN;
+float trustMemory = NAN;
+
 char audioFile[64] = "";
 
 #include "organismo_config.h"
 #include "organismo_audio.h"
 #include "organismo_comportamiento.h"
+#include "entorno_rx.h"
 
 
 // ============================================================
@@ -67,11 +76,22 @@ void onCommand(const char* cmd, JsonObject params) {
         handleAudioUpdate(params);
     }
 
-    // Reproduce el WAV una vez, tal cual (ver handleAudioPlay en
-    // organismo_audio.h). El organismo sigue activo y retoma al terminar.
+    // CANTA hace una aparición de prueba, con Duda. Las otras voces reproducen
+    // el WAV una vez, tal cual (ver handleAudioPlay en organismo_audio.h).
+    // El organismo sigue activo y retoma al terminar.
     else if (strcmp(cmd, "AUDIO_PLAY") == 0) {
 
-        handleAudioPlay();
+        Serial.printf("PLAY voz=%s mute=%d WAV=%d sala=%.2f\n",
+                      name, organismoMuted, LittleFS.exists(AUDIO_PATH), nivelSala);
+
+        if (vozActual == CANTA) {
+            if (organismoMuted) { Serial.println("PLAY: quitar MUTE"); return; }
+            if (!isnan(volume) && volume <= 0) { Serial.println("PLAY: volumen cero"); return; }
+            comportamientoCanta(0, defaultsVoz(CANTA), true);
+            Serial.printf("PLAY inicio=%d ganancia=%.4f\n", estado.vozActiva, behaviorGain);
+        } else {
+            handleAudioPlay();
+        }
     }
 
     // {"muted": true|false} — sin parámetro, alterna.
@@ -90,6 +110,7 @@ void onCommand(const char* cmd, JsonObject params) {
 
 void onConnected() {
 
+    escucharZona();  // PIR de la zona (entorno_rx.h)
     publishConfig();
 }
 
@@ -177,6 +198,9 @@ void loop() {
     tickNetwork();
     tickCommands();
 
+    // Silencio / confianza según lo que ve el PIR.
+    aplicarSala();
+
     // Mantener reproducción WAV activa.
     tickAudio();
 
@@ -189,11 +213,18 @@ void loop() {
     //
     actualizarVoz();
 
-    JsonDocument doc;
-    doc["chip_temp"] = temperatureRead();
-    doc["audio_playing"] = audioBehaviorIsPlaying();
-    doc["muted"] = organismoMuted;
-    publishTelemetry(doc);  // limitado internamente a 1 por segundo
+    // Armar el JSON solo cuando toca publicar: hacerlo en cada vuelta le saca
+    // tiempo al audio.
+    if (mqttConnected && millis() - lastTelemetryPub >= PUBLISH_INTERVAL_MS) {
+        JsonDocument doc;
+        doc["chip_temp"] = temperatureRead();
+        doc["audio_playing"] = audioBehaviorIsPlaying();
+        doc["muted"] = organismoMuted;
+        doc["pir"] = !hayPir ? -1 : (hayMovimiento() ? 1 : 0);  // -1 = sin PIR
+        doc["sala"] = (int)(nivelSala * 100);        // 0 = asustada, 100 = tranquila
+        doc["trust_s"] = (int)(confianzaMs / 1000);  // movimiento acumulado
+        publishTelemetry(doc);
+    }
 
     delay(1);
 }

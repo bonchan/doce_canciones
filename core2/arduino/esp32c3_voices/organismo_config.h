@@ -48,12 +48,20 @@ void loadConfig() {
     answer           = configPrefs.getFloat("answer", NAN);
     doubt            = configPrefs.getFloat("doubt", NAN);
     appearance       = configPrefs.getFloat("appearance", NAN);
+    pirSilence       = configPrefs.getFloat("pirSilence", NAN);
+    calmTime         = configPrefs.getFloat("calmTime", NAN);
+    trustTime        = configPrefs.getFloat("trustTime", NAN);
+    trustMemory      = configPrefs.getFloat("trustMemory", NAN);
 }
 
 // Publishes whichever config vars aren't NAN. Retained, so a restarted
 // brain/dashboard gets the current config replayed immediately.
+static void agregarConfigPir(JsonDocument &doc);  // entorno_rx.h
+
 void publishConfig() {
-    if (!mqttConnected) return;
+    // Sin topic todavía: la primera conexión ocurre en setupNetwork(), antes de
+    // setupConfig(), y el broker desconecta a quien publica en un topic vacío.
+    if (!mqttConnected || !topicConfig[0]) return;
 
     JsonDocument doc;
     if (!isnan(volume))           doc["volume"] = volume;
@@ -72,14 +80,16 @@ void publishConfig() {
     if (!isnan(answer))           doc["answer"] = answer;
     if (!isnan(doubt))            doc["doubt"] = doubt;
     if (!isnan(appearance))       doc["appearance"] = appearance;
+    agregarConfigPir(doc);
     if (name[0])                  doc["name"] = name;
     if (audioFile[0])             doc["audioFile"] = audioFile;
 
-    // 16 float fields + name + audioFile (both up to 64 chars) — sized
-    // generously above that worst case (~650 bytes); serializeJson() is
+    // 20 float fields + name + audioFile (both up to 64 chars) — sized
+    // generously above that worst case (~750 bytes), and it has to fit in
+    // MQTT_BUFFER_SIZE (1024) together with the topic; serializeJson() is
     // overflow-safe (truncates + null-terminates) but warn if this ever
     // needs to grow further.
-    char buf[768];
+    char buf[940];
     size_t n = serializeJson(doc, buf);
     if (n >= sizeof(buf)) {
         Serial.println("WARNING: config payload truncated, buf[] too small — increase it in organismo_config.h");
@@ -203,6 +213,30 @@ void handleSetCommand(JsonObject params) {
     if (params.containsKey("appearance")) {
         if (params["appearance"].isNull()) { appearance = NAN; configPrefs.remove("appearance"); }
         else                            { appearance = params["appearance"]; configPrefs.putFloat("appearance", appearance); }
+        changed = true;
+    }
+
+    if (params.containsKey("pirSilence")) {
+        if (params["pirSilence"].isNull()) { pirSilence = NAN; configPrefs.remove("pirSilence"); }
+        else                            { pirSilence = params["pirSilence"]; configPrefs.putFloat("pirSilence", pirSilence); }
+        changed = true;
+    }
+
+    if (params.containsKey("calmTime")) {
+        if (params["calmTime"].isNull()) { calmTime = NAN; configPrefs.remove("calmTime"); }
+        else                            { calmTime = params["calmTime"]; configPrefs.putFloat("calmTime", calmTime); }
+        changed = true;
+    }
+
+    if (params.containsKey("trustTime")) {
+        if (params["trustTime"].isNull()) { trustTime = NAN; configPrefs.remove("trustTime"); }
+        else                            { trustTime = params["trustTime"]; configPrefs.putFloat("trustTime", trustTime); }
+        changed = true;
+    }
+
+    if (params.containsKey("trustMemory")) {
+        if (params["trustMemory"].isNull()) { trustMemory = NAN; configPrefs.remove("trustMemory"); }
+        else                            { trustMemory = params["trustMemory"]; configPrefs.putFloat("trustMemory", trustMemory); }
         changed = true;
     }
 
