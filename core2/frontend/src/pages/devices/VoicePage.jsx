@@ -1,9 +1,21 @@
 import React, { useState } from 'react';
 import { Link } from 'react-router-dom';
 import CommandPanel from '../../components/CommandPanel';
-import ConfigSliders from '../../components/ConfigSliders';
+import ConfigSliders, { PIR_FIELDS } from '../../components/ConfigSliders';
 import ConfigHeader from '../../components/ConfigHeader';
 import AudioUpload from '../../components/AudioUpload';
+
+// What the voice is doing about the PIR, from its telemetry: pir (-1 none, 0
+// calm, 1 movement), sala (0 scared .. 100 at ease), trust_s.
+function pirStatus(node) {
+  const t = node.telemetry || {};
+  if (!node.online) return 'Offline';
+  if (t.pir === undefined || t.pir < 0) return 'No PIR: sounds as usual';
+  if (node.config?.pirSilence === 0) return 'Ignores the PIR';
+  const room = t.pir === 1 ? 'Movement' : 'Calm';
+  const voice = t.sala >= 100 ? 'at ease' : t.sala <= 0 ? 'holding back' : `coming back ${t.sala} %`;
+  return `${room} · ${voice} · trust ${t.trust_s ?? 0} s`;
+}
 
 // Voice (esp32C3_organismo / esp32c3_voices) device page: identity/
 // telemetry, audio upload, mute, every config value as a slider, then the
@@ -82,6 +94,16 @@ export default function VoicePage({ node, sendCommand, uploadAudio, error }) {
 
       <ConfigSliders deviceId={node.device_id} config={node.config} onCommand={sendCommand}
         hideUnset={hideUnset} collapsed={collapsed} />
+
+      {/* only for firmware that reads the PIR */}
+      {(caps.publishes || []).includes('pir') && (
+        <section>
+          <h3>PIR</h3>
+          <p className="dim">{pirStatus(node)}</p>
+          <ConfigSliders deviceId={node.device_id} config={node.config} onCommand={sendCommand}
+            fields={PIR_FIELDS} />
+        </section>
+      )}
 
       <CommandPanel
         deviceId={node.device_id}

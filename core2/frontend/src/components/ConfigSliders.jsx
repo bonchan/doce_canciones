@@ -24,6 +24,19 @@ export const CONFIG_FIELDS = [
   { key: 'appearance', label: 'Aparicion' },
 ].map((f) => ({ min: 0, max: 1, step: 0.01, ...f }));
 
+// How a voice reacts to the PIR (esp32C3_voices, entorno_rx.h). The device
+// always reports these four, with the voice type's own defaults for the ones
+// that were never set. Double-clicking a label goes back to that default.
+const seconds = (v) => `${Math.round(v)} s`;
+export const PIR_FIELDS = [
+  { key: 'pirSilence', label: 'Cuánto se calla con movimiento', min: 0, max: 1, step: 0.01,
+    format: (v) => (v === 0 ? 'ignora el PIR' : `${Math.round(v * 100)} %`) },
+  { key: 'calmTime', label: 'Vuelve tras esta calma', min: 0, max: 300, step: 1, format: seconds },
+  { key: 'trustTime', label: 'Confía tras este movimiento', min: 0, max: 600, step: 1,
+    format: (v) => (v === 0 ? 'nunca' : seconds(v)) },
+  { key: 'trustMemory', label: 'Olvida la confianza tras', min: 0, max: 1800, step: 10, format: seconds },
+];
+
 // Slider position for a key that has never been SET on the device (its
 // config value is NAN on the firmware side, so it's simply absent from
 // node.config) — just a starting thumb position, not sent anywhere until
@@ -42,8 +55,11 @@ const ALWAYS_SHOWN = 'volume';
 // handling in handleSetCommand).
 //
 // `collapsed` leaves only ALWAYS_SHOWN, set or not, so there's always
-// something to adjust; `hideUnset` applies to the full list.
-export default function ConfigSliders({ deviceId, config, onCommand, hideUnset = false, collapsed = false }) {
+// something to adjust; `hideUnset` applies to the full list. `fields` picks
+// which sliders to draw.
+export default function ConfigSliders({
+  deviceId, config, onCommand, hideUnset = false, collapsed = false, fields = CONFIG_FIELDS,
+}) {
   const cfg = config || {};
 
   // Local slider positions — what's actually drawn. Kept in sync with the
@@ -52,7 +68,7 @@ export default function ConfigSliders({ deviceId, config, onCommand, hideUnset =
   // under the user's cursor.
   const [draft, setDraft] = useState(() => {
     const initial = {};
-    CONFIG_FIELDS.forEach(({ key }) => {
+    fields.forEach(({ key }) => {
       initial[key] = typeof cfg[key] === 'number' ? cfg[key] : DEFAULT_DRAFT_VALUE;
     });
     return initial;
@@ -62,7 +78,7 @@ export default function ConfigSliders({ deviceId, config, onCommand, hideUnset =
   useEffect(() => {
     setDraft((prev) => {
       const next = { ...prev };
-      CONFIG_FIELDS.forEach(({ key }) => {
+      fields.forEach(({ key }) => {
         if (key === dragKeyRef.current) return; // leave the in-progress drag alone
         if (typeof cfg[key] === 'number') next[key] = cfg[key];
       });
@@ -84,7 +100,7 @@ export default function ConfigSliders({ deviceId, config, onCommand, hideUnset =
 
   return (
     <div className="config-sliders">
-      {CONFIG_FIELDS.map(({ key, label, min, max, step }) => {
+      {fields.map(({ key, label, min, max, step, format }) => {
         const isSet = typeof cfg[key] === 'number';
         if (collapsed ? key !== ALWAYS_SHOWN : hideUnset && !isSet) return null;
         return (
@@ -98,7 +114,7 @@ export default function ConfigSliders({ deviceId, config, onCommand, hideUnset =
                 {label}
               </span>
               <span className={`config-value${isSet ? '' : ' dim'}`}>
-                {isSet ? draft[key].toFixed(2) : 'not set'}
+                {isSet ? (format ? format(draft[key]) : draft[key].toFixed(2)) : 'not set'}
               </span>
             </div>
             <input
