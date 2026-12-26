@@ -8,7 +8,7 @@
 #include <ArduinoJson.h>
 #include "config.h"
 
-constexpr const char* FW_VERSION = "0.0.2";
+constexpr const char* FW_VERSION = "0.0.5";
 
 // Each .ino should #define these before #include "device_base.h":
 //   #define DEVICE_TYPE     "sensor.ldr"
@@ -40,7 +40,9 @@ constexpr const char* FW_VERSION = "0.0.2";
 // ── timing ───────────────────────────────────────────────────────────────
 static unsigned long lastTelemetryPub = 0;
 static unsigned long lastRetryMs      = 0;
-#define RETRY_INTERVAL_MS    10000UL
+#define RETRY_INTERVAL_MS    10000UL  // between MQTT connection attempts
+#define WIFI_ATTEMPT_MS      8000UL   // how long one wifi attempt gets
+#define WIFI_PAUSE_MS        2000UL   // between a failed wifi attempt and the next
 #define PUBLISH_INTERVAL_MS  1000UL
 
 // ── LED pin ──────────────────────────────────────────────────────────────
@@ -254,16 +256,23 @@ void mqttCallback(char* topic, byte* payload, unsigned int length) {
 }
 
 // ── WiFi ─────────────────────────────────────────────────────────────────
+// Starts connecting and returns right away; WiFi.status() says when it's done.
+void beginWiFi() {
+    WiFi.begin(WIFI_SSID, WIFI_PASSWORD, 0, NULL, true);
+    WiFi.setTxPower(WIFI_POWER_8_5dBm);
+}
+
+// Waits for the connection — only for setupNetwork(), at boot. Once loop()
+// is running use tickWiFi(), which never waits.
 bool tryConnectWiFi() {
     if (WiFi.status() == WL_CONNECTED) return true;
 
-    WiFi.begin(WIFI_SSID, WIFI_PASSWORD, 0, NULL, true);
-    WiFi.setTxPower(WIFI_POWER_8_5dBm);
+    beginWiFi();
     Serial.print("WiFi connecting");
 
     unsigned long start = millis();
     while (WiFi.status() != WL_CONNECTED) {
-        if (millis() - start > 8000) {
+        if (millis() - start > WIFI_ATTEMPT_MS) {
             Serial.println(" timeout.");
             WiFi.disconnect(false);
             return false;
@@ -274,6 +283,45 @@ bool tryConnectWiFi() {
     }
     Serial.println(" ok");
     return true;
+}
+
+static bool wifiAttempting         = false;  // an attempt is running in the background
+static unsigned long wifiChangedMs = 0;      // when that attempt started, or the last one ended
+
+// Keeps wifi connected without ever waiting for it, so loop() goes on
+// running during an outage. Sketches that feed audio from loop() need this:
+// if they stop feeding it, the I2S buffer repeats and the speaker buzzes.
+// Updates wifiConnected; returns true on the tick the connection comes back.
+bool tickWiFi() {
+    bool wasConnected = wifiConnected;
+    wifiConnected = (WiFi.status() == WL_CONNECTED);
+
+    if (wifiConnected) {
+        wifiAttempting = false;
+        if (!wasConnected) Serial.println("WiFi ok");
+        return !wasConnected;
+    }
+
+    if (wasConnected) {
+        // Just dropped: the ESP32 core is already reconnecting by itself,
+        // so count that as the first attempt instead of interrupting it.
+        Serial.println("WiFi lost");
+        wifiAttempting = true;
+        wifiChangedMs  = millis();
+    } else if (wifiAttempting && millis() - wifiChangedMs >= WIFI_ATTEMPT_MS) {
+        // Disconnect now and begin again after a pause: calling begin() on a
+        // half-made connection would wait up to 1 s for it to close.
+        Serial.println("WiFi attempt timed out");
+        WiFi.disconnectAsync();
+        wifiAttempting = false;
+        wifiChangedMs  = millis();
+    } else if (!wifiAttempting && millis() - wifiChangedMs >= WIFI_PAUSE_MS) {
+        Serial.println("WiFi retrying...");
+        beginWiFi();
+        wifiAttempting = true;
+        wifiChangedMs  = millis();
+    }
+    return false;
 }
 
 // ── MQTT ─────────────────────────────────────────────────────────────────
@@ -336,32 +384,38 @@ void setupNetwork() {
     wifiConnected = tryConnectWiFi();
     mqttConnected = tryConnectMQTT();
     lastRetryMs   = millis();
+    wifiChangedMs = millis();
 }
 
 // ── tick (call in loop()) ───────────────────────────────────────────────
+// Never waits for wifi. The MQTT connection still does: a moment when the
+// broker answers, some seconds when wifi is up but the broker isn't.
 void tickNetwork() {
-    wifiConnected = (WiFi.status() == WL_CONNECTED);
-    mqttConnected = mqttClient.connected();
+    static bool wasDown = false;
+
+    bool wifiBack = tickWiFi();
+    // With wifi down the old socket can still look open; publishing into it
+    // would fill its buffer and then block.
+    mqttConnected = wifiConnected && mqttClient.connected();
 
     if (!wifiConnected) {
+        wasDown = true;
         digitalWrite(LED_PIN, (millis() / 200) % 2);
-    }
-
-    if (wifiConnected && !mqttConnected) {
-        digitalWrite(LED_PIN, (millis() / 500) % 2);
-    }
-
-    if (!wifiConnected || !mqttConnected) {
-        if (millis() - lastRetryMs >= RETRY_INTERVAL_MS) {
-            Serial.println("Retrying network...");
-            wifiConnected = tryConnectWiFi();
-            mqttConnected = tryConnectMQTT();
-            lastRetryMs   = millis();
-            if (wifiConnected && mqttConnected) {
-               digitalWrite(LED_PIN, LED_OFF);
-            }
-        }
         return;
+    }
+
+    if (!mqttConnected) {
+        wasDown = true;
+        digitalWrite(LED_PIN, (millis() / 500) % 2);
+        if (!wifiBack && millis() - lastRetryMs < RETRY_INTERVAL_MS) return;
+        mqttConnected = tryConnectMQTT();
+        lastRetryMs   = millis();
+        if (!mqttConnected) return;
+    }
+
+    if (wasDown) {
+        wasDown = false;
+        digitalWrite(LED_PIN, ledActive ? LED_ON : LED_OFF);  // stop the blinking
     }
 
     mqttClient.loop();
